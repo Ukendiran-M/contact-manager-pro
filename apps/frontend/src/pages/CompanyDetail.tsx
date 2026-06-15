@@ -1,0 +1,685 @@
+import { useState, useEffect } from 'react';
+import { useParams, useNavigate } from 'react-router-dom';
+import api from '../lib/api';
+import { useToastStore } from '../stores/toastStore';
+
+interface Company {
+    id: string;
+    name: string;
+    industry: string;
+    primaryPhone: string;
+    primaryEmail: string;
+    city: string | null;
+    websiteUrl: string | null;
+    googleRating: number | null;
+    reviewCount: number | null;
+    websiteQuality: string | null;
+    socialMediaWeak: boolean | null;
+    decisionMaker: string | null;
+    nextFollowUpDate: string | null;
+    leadScore: number | null;
+    notes?: string;
+    status: string;
+    serviceStatus: {
+        hasWebsite: boolean;
+        hasSEO: boolean;
+        hasSocialAds: boolean;
+        hasOrganicSocial: boolean;
+        hasAutomations: boolean;
+    };
+}
+
+interface TeamMember {
+    id: string;
+    companyId: string;
+    name: string;
+    role: string;
+    email: string | null;
+    phone: string | null;
+}
+
+const serviceConfig = [
+    { key: 'hasWebsite', label: 'Website', icon: '🌐', description: 'Core digital presence' },
+    { key: 'hasSEO', label: 'SEO', icon: '🔍', description: 'Search engine visibility' },
+    { key: 'hasSocialAds', label: 'Social Ads', icon: '📢', description: 'Paid social campaigns' },
+    { key: 'hasOrganicSocial', label: 'Organic Social', icon: '💬', description: 'Community engagement' },
+    { key: 'hasAutomations', label: 'Automations', icon: '⚡', description: 'Efficiency workflows' },
+];
+
+const statusSteps = [
+    { id: 'NEW', label: 'New Lead' },
+    { id: 'FOLLOW_UP', label: 'Follow Up' },
+    { id: 'HOT_LEAD', label: 'Hot Lead' },
+    { id: 'CLOSED', label: 'Client' },
+];
+
+export function CompanyDetail() {
+    const { companyId } = useParams();
+    const navigate = useNavigate();
+    const addToast = useToastStore((state) => state.addToast);
+    const [company, setCompany] = useState<Company | null>(null);
+    const [teamMembers, setTeamMembers] = useState<TeamMember[]>([]);
+    const [loading, setLoading] = useState(true);
+    const [editing, setEditing] = useState(false);
+    const [saving, setSaving] = useState(false);
+    const [formData, setFormData] = useState<Partial<Company>>({});
+
+    // Team Member State
+    const [selectedMember, setSelectedMember] = useState<TeamMember | null>(null);
+    const [isAddingMember, setIsAddingMember] = useState(false);
+    const [memberFormData, setMemberFormData] = useState<Partial<TeamMember>>({});
+
+    useEffect(() => {
+        fetchCompany();
+        fetchTeamMembers();
+    }, [companyId]);
+
+    const fetchCompany = async () => {
+        try {
+            const response = await api.get(`/api/companies/${companyId}`);
+            const data = response.data.data.company;
+            setCompany(data);
+            setFormData(data);
+        } catch (error) {
+            console.error('Failed to fetch company:', error);
+            addToast('Failed to load company details', 'error');
+        } finally {
+            setLoading(false);
+        }
+    };
+
+    const handleSave = async () => {
+        setSaving(true);
+        try {
+            // Flatten serviceStatus fields for API
+            const { serviceStatus, ...companyData } = formData;
+            const updateData = {
+                ...companyData,
+                ...(serviceStatus && {
+                    hasWebsite: serviceStatus.hasWebsite,
+                    hasSEO: serviceStatus.hasSEO,
+                    hasSocialAds: serviceStatus.hasSocialAds,
+                    hasOrganicSocial: serviceStatus.hasOrganicSocial,
+                    hasAutomations: serviceStatus.hasAutomations,
+                }),
+            };
+
+            await api.put(`/api/companies/${companyId}`, updateData);
+            await fetchCompany();
+            setEditing(false);
+            addToast('Company updated successfully!', 'success');
+        } catch (error) {
+            console.error('Failed to update company:', error);
+            addToast('Failed to update company', 'error');
+        } finally {
+            setSaving(false);
+        }
+    };
+
+    const toggleService = (service: keyof Company['serviceStatus']) => {
+        setFormData({
+            ...formData,
+            serviceStatus: {
+                ...formData.serviceStatus!,
+                [service]: !formData.serviceStatus![service],
+            },
+        });
+    };
+
+    const fetchTeamMembers = async () => {
+        try {
+            const response = await api.get(`/api/companies/${companyId}/team-members`);
+            setTeamMembers(response.data.data.members);
+        } catch (error) {
+            console.error('Failed to fetch team members:', error);
+        }
+    };
+
+    const handleSaveMember = async () => {
+        try {
+            if (selectedMember) {
+                await api.put(`/api/companies/${companyId}/team-members/${selectedMember.id}`, memberFormData);
+                addToast('Contact updated', 'success');
+            } else {
+                await api.post(`/api/companies/${companyId}/team-members`, memberFormData);
+                addToast('Contact added', 'success');
+            }
+            fetchTeamMembers();
+            setIsAddingMember(false);
+            setSelectedMember(null);
+            setMemberFormData({});
+        } catch (error) {
+            console.error('Failed to save contact:', error);
+            addToast('Failed to save contact', 'error');
+        }
+    };
+
+    const handleDeleteMember = async (memberId: string) => {
+        if (!confirm('Are you sure you want to remove this contact?')) return;
+        try {
+            await api.delete(`/api/companies/${companyId}/team-members/${memberId}`);
+            addToast('Contact removed', 'success');
+            if (selectedMember?.id === memberId) {
+                setSelectedMember(null);
+            }
+            fetchTeamMembers();
+        } catch (error) {
+            console.error('Failed to remove contact:', error);
+            addToast('Failed to remove contact', 'error');
+        }
+    };
+
+    if (loading || !company) {
+        return (
+            <div className="flex h-[50vh] items-center justify-center">
+                <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary"></div>
+            </div>
+        );
+    }
+
+    // Calculate Service Score
+    const activeServicesCount = serviceConfig.filter(
+        s => formData.serviceStatus?.[s.key as keyof Company['serviceStatus']]
+    ).length;
+    const serviceScore = Math.round((activeServicesCount / serviceConfig.length) * 100);
+
+    return (
+        <div className="max-w-7xl mx-auto space-y-8 animate-fade-in pb-20">
+            {/* Top Navigation */}
+            <div className="flex items-center justify-between">
+                <button
+                    onClick={() => navigate(-1)}
+                    className="group flex items-center gap-2 text-sm font-medium text-muted-foreground hover:text-foreground transition-colors"
+                >
+                    <div className="h-8 w-8 rounded-full bg-background border border-border flex items-center justify-center group-hover:border-primary/50 transition-colors">
+                        ←
+                    </div>
+                    Back to Companies
+                </button>
+
+                <div className="flex gap-3">
+                    {editing && (
+                        <button
+                            onClick={() => {
+                                setEditing(false);
+                                setFormData(company);
+                            }}
+                            className="px-6 py-2.5 rounded-xl text-sm font-medium text-muted-foreground hover:bg-muted transition-colors"
+                        >
+                            Cancel
+                        </button>
+                    )}
+                    <button
+                        onClick={() => (editing ? handleSave() : setEditing(true))}
+                        disabled={saving}
+                        className="group px-6 py-2.5 rounded-xl bg-primary text-primary-foreground text-sm font-medium shadow-lg shadow-primary/25 hover:bg-primary/90 hover:-translate-y-0.5 transition-all duration-200 flex items-center gap-2"
+                    >
+                        {saving ? (
+                            <>
+                                <div className="h-4 w-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                                Saving...
+                            </>
+                        ) : editing ? (
+                            <>💾 Save Changes</>
+                        ) : (
+                            <>✏️ Edit Company</>
+                        )}
+                    </button>
+                </div>
+            </div>
+
+            {/* Hero Section */}
+            <div className="grid lg:grid-cols-3 gap-8">
+                {/* Main Info Card */}
+                <div className="lg:col-span-2 rounded-3xl border border-border/60 bg-gradient-to-br from-card to-secondary/10 p-8 shadow-sm relative overflow-hidden">
+                    <div className="absolute top-0 right-0 p-8 opacity-5">
+                        <span className="text-9xl">🏢</span>
+                    </div>
+
+                    <div className="relative z-10">
+                        <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-primary/10 text-primary text-xs font-semibold uppercase tracking-wider mb-6">
+                            {company.industry}
+                        </div>
+                        <h1 className="text-5xl font-bold tracking-tight text-foreground mb-4">{company.name}</h1>
+
+                        {/* Funnel Stepper */}
+                        <div className="mt-12">
+                            <div className="flex items-center justify-between relative">
+                                {/* Progress Line */}
+                                <div className="absolute top-1/2 left-0 w-full h-1 bg-secondary -z-0 rounded-full" />
+                                <div
+                                    className="absolute top-1/2 left-0 h-1 bg-primary -z-0 rounded-full transition-all duration-500"
+                                    style={{
+                                        width: `${(statusSteps.findIndex(s => s.id === (editing ? formData.status : company.status)) / (statusSteps.length - 1)) * 100}%`
+                                    }}
+                                />
+
+                                {statusSteps.map((step, idx) => {
+                                    const currentStatus = editing ? formData.status : company.status;
+                                    const currentIdx = statusSteps.findIndex(s => s.id === currentStatus);
+                                    const isActive = idx <= currentIdx;
+                                    const isCurrent = idx === currentIdx;
+
+                                    return (
+                                        <button
+                                            key={step.id}
+                                            disabled={!editing}
+                                            onClick={() => setFormData({ ...formData, status: step.id })}
+                                            className={`relative z-10 flex flex-col items-center gap-3 group ${!editing && 'cursor-default'}`}
+                                        >
+                                            <div className={`w-10 h-10 rounded-full flex items-center justify-center border-4 transition-all duration-300 ${isActive
+                                                ? 'bg-primary border-primary text-primary-foreground shadow-lg shadow-primary/20 scale-110'
+                                                : 'bg-card border-border text-muted-foreground'
+                                                } ${editing && 'group-hover:scale-125 cursor-pointer'}`}>
+                                                {isActive ? '✓' : idx + 1}
+                                            </div>
+                                            <span className={`text-xs font-bold uppercase tracking-wider transition-colors duration-300 ${isCurrent ? 'text-primary' : 'text-muted-foreground'
+                                                }`}>
+                                                {step.label}
+                                            </span>
+                                        </button>
+                                    );
+                                })}
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                {/* Service Score Card */}
+                <div className="rounded-3xl border border-border/60 bg-card p-8 shadow-sm flex flex-col items-center justify-center relative overflow-hidden">
+                    <div className="absolute inset-0 bg-gradient-to-b from-primary/5 to-transparent" />
+                    <div className="relative z-10 text-center">
+                        <div className="w-40 h-40 rounded-full border-8 border-secondary flex items-center justify-center mb-6 relative">
+                            <svg className="absolute inset-0 w-full h-full -rotate-90 text-primary transition-all duration-1000" viewBox="0 0 100 100">
+                                <circle
+                                    className="text-primary transition-all duration-1000 ease-out"
+                                    strokeWidth="8"
+                                    strokeDasharray={251.2}
+                                    strokeDashoffset={251.2 - (251.2 * serviceScore) / 100}
+                                    strokeLinecap="round"
+                                    stroke="currentColor"
+                                    fill="transparent"
+                                    r="40"
+                                    cx="50"
+                                    cy="50"
+                                />
+                            </svg>
+                            <div className="text-center">
+                                <span className="text-4xl font-bold block">{serviceScore}%</span>
+                                <span className="text-xs text-muted-foreground uppercase font-semibold">Coverage</span>
+                            </div>
+                        </div>
+                        <h3 className="text-lg font-bold">Service Health</h3>
+                        <p className="text-sm text-muted-foreground mt-1">
+                            {5 - activeServicesCount} opportunities identified
+                        </p>
+                    </div>
+                </div>
+            </div>
+
+            <div className="grid lg:grid-cols-3 gap-8">
+                {/* Left Column - Contact Details & Metrics */}
+                <div className="lg:col-span-1 space-y-8">
+                    <div className="rounded-3xl border border-border/60 bg-card p-6 shadow-sm">
+                        <h3 className="text-lg font-bold mb-6 flex items-center gap-2">
+                            <span className="p-2 rounded-lg bg-blue-50 text-blue-600 dark:bg-blue-900/30">👤</span>
+                            Profile
+                        </h3>
+
+                        <div className="space-y-4">
+                            <div className="group">
+                                <label className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-1 block">Phone</label>
+                                {editing ? (
+                                    <input type="tel" value={formData.primaryPhone || ''} onChange={(e) => setFormData({ ...formData, primaryPhone: e.target.value })} className="w-full bg-secondary/50 border border-transparent focus:border-primary focus:bg-background rounded-xl px-4 py-2 transition-all outline-none font-medium" />
+                                ) : (
+                                    <div className="font-medium">{company.primaryPhone || '-'}</div>
+                                )}
+                            </div>
+
+                            <div className="group">
+                                <label className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-1 block">Email</label>
+                                {editing ? (
+                                    <input type="email" value={formData.primaryEmail || ''} onChange={(e) => setFormData({ ...formData, primaryEmail: e.target.value })} className="w-full bg-secondary/50 border border-transparent focus:border-primary focus:bg-background rounded-xl px-4 py-2 transition-all outline-none font-medium" />
+                                ) : (
+                                    <div className="font-medium truncate">{company.primaryEmail || '-'}</div>
+                                )}
+                            </div>
+
+                            <div className="group">
+                                <label className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-1 block">City</label>
+                                {editing ? (
+                                    <input type="text" value={formData.city || ''} onChange={(e) => setFormData({ ...formData, city: e.target.value })} className="w-full bg-secondary/50 border border-transparent focus:border-primary focus:bg-background rounded-xl px-4 py-2 transition-all outline-none font-medium" />
+                                ) : (
+                                    <div className="font-medium">{company.city || '-'}</div>
+                                )}
+                            </div>
+
+                            <div className="group">
+                                <label className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-1 block">Website</label>
+                                {editing ? (
+                                    <input type="url" value={formData.websiteUrl || ''} onChange={(e) => setFormData({ ...formData, websiteUrl: e.target.value })} className="w-full bg-secondary/50 border border-transparent focus:border-primary focus:bg-background rounded-xl px-4 py-2 transition-all outline-none font-medium" />
+                                ) : (
+                                    <div className="font-medium truncate">{company.websiteUrl ? <a href={company.websiteUrl} target="_blank" rel="noreferrer" className="text-primary hover:underline">{company.websiteUrl}</a> : '-'}</div>
+                                )}
+                            </div>
+
+                            <div className="group">
+                                <label className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-1 block">Decision Maker</label>
+                                {editing ? (
+                                    <select value={formData.decisionMaker || ''} onChange={(e) => setFormData({ ...formData, decisionMaker: e.target.value })} className="w-full bg-secondary/50 border border-transparent focus:border-primary focus:bg-background rounded-xl px-4 py-2 transition-all outline-none font-medium">
+                                        <option value="">Select...</option>
+                                        <option value="Owner">Owner</option>
+                                        <option value="Manager">Manager</option>
+                                        <option value="Unknown">Unknown</option>
+                                    </select>
+                                ) : (
+                                    <div className="font-medium">{company.decisionMaker || '-'}</div>
+                                )}
+                            </div>
+
+                            <div className="group">
+                                <label className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-1 block">Next Follow-up</label>
+                                {editing ? (
+                                    <input type="datetime-local" value={formData.nextFollowUpDate ? formData.nextFollowUpDate.substring(0, 16) : ''} onChange={(e) => setFormData({ ...formData, nextFollowUpDate: e.target.value ? new Date(e.target.value).toISOString() : null })} className="w-full bg-secondary/50 border border-transparent focus:border-primary focus:bg-background rounded-xl px-4 py-2 transition-all outline-none font-medium" />
+                                ) : (
+                                    <div className="font-medium">{company.nextFollowUpDate ? new Date(company.nextFollowUpDate).toLocaleString() : '-'}</div>
+                                )}
+                            </div>
+                        </div>
+                    </div>
+
+                    <div className="rounded-3xl border border-border/60 bg-card p-6 shadow-sm">
+                        <h3 className="text-lg font-bold mb-6 flex items-center gap-2">
+                            <span className="p-2 rounded-lg bg-rose-50 text-rose-600 dark:bg-rose-900/30">📊</span>
+                            Metrics
+                        </h3>
+
+                        <div className="space-y-4">
+                            <div className="grid grid-cols-2 gap-4">
+                                <div className="group">
+                                    <label className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-1 block">Google Rating</label>
+                                    {editing ? (
+                                        <input type="number" step="0.1" min="0" max="5" value={formData.googleRating || ''} onChange={(e) => setFormData({ ...formData, googleRating: parseFloat(e.target.value) })} className="w-full bg-secondary/50 border border-transparent focus:border-primary focus:bg-background rounded-xl px-4 py-2 transition-all outline-none font-medium" />
+                                    ) : (
+                                        <div className="font-medium">{company.googleRating || '-'} / 5</div>
+                                    )}
+                                </div>
+                                <div className="group">
+                                    <label className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-1 block">Reviews</label>
+                                    {editing ? (
+                                        <input type="number" value={formData.reviewCount || ''} onChange={(e) => setFormData({ ...formData, reviewCount: parseInt(e.target.value) })} className="w-full bg-secondary/50 border border-transparent focus:border-primary focus:bg-background rounded-xl px-4 py-2 transition-all outline-none font-medium" />
+                                    ) : (
+                                        <div className="font-medium">{company.reviewCount || '0'}</div>
+                                    )}
+                                </div>
+                            </div>
+
+                            <div className="grid grid-cols-2 gap-4">
+                                <div className="group">
+                                    <label className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-1 block">Lead Score</label>
+                                    {editing ? (
+                                        <input type="number" min="1" max="10" value={formData.leadScore || ''} onChange={(e) => setFormData({ ...formData, leadScore: parseInt(e.target.value) })} className="w-full bg-secondary/50 border border-transparent focus:border-primary focus:bg-background rounded-xl px-4 py-2 transition-all outline-none font-medium" />
+                                    ) : (
+                                        <div className="font-medium">{company.leadScore || '-'} / 10</div>
+                                    )}
+                                </div>
+                                <div className="group">
+                                    <label className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-1 block">Social Weak?</label>
+                                    {editing ? (
+                                        <select value={formData.socialMediaWeak !== undefined && formData.socialMediaWeak !== null ? formData.socialMediaWeak.toString() : ''} onChange={(e) => setFormData({ ...formData, socialMediaWeak: e.target.value === 'true' })} className="w-full bg-secondary/50 border border-transparent focus:border-primary focus:bg-background rounded-xl px-4 py-2 transition-all outline-none font-medium">
+                                            <option value="">Select...</option>
+                                            <option value="true">Yes</option>
+                                            <option value="false">No</option>
+                                        </select>
+                                    ) : (
+                                        <div className="font-medium">{company.socialMediaWeak === true ? 'Yes' : company.socialMediaWeak === false ? 'No' : '-'}</div>
+                                    )}
+                                </div>
+                            </div>
+
+                            <div className="group">
+                                <label className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-1 block">Website Quality</label>
+                                {editing ? (
+                                    <select value={formData.websiteQuality || ''} onChange={(e) => setFormData({ ...formData, websiteQuality: e.target.value })} className="w-full bg-secondary/50 border border-transparent focus:border-primary focus:bg-background rounded-xl px-4 py-2 transition-all outline-none font-medium">
+                                        <option value="">Select...</option>
+                                        <option value="Poor">Poor</option>
+                                        <option value="Average">Average</option>
+                                        <option value="Good">Good</option>
+                                    </select>
+                                ) : (
+                                    <div className="font-medium">{company.websiteQuality || '-'}</div>
+                                )}
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                {/* Right Column - Service Matrix & Notes */}
+                <div className="lg:col-span-2 space-y-8">
+                    <div className="rounded-3xl border border-border/60 bg-card p-8 shadow-sm">
+                        <h3 className="text-lg font-bold mb-8 flex items-center gap-2">
+                            <span className="p-2 rounded-lg bg-green-50 text-green-600 dark:bg-green-900/30">⚡</span>
+                            Service Matrix
+                        </h3>
+
+                        <div className="grid sm:grid-cols-2 gap-4">
+                            {serviceConfig.map((service) => {
+                                const isActive = formData.serviceStatus?.[service.key as keyof Company['serviceStatus']];
+                                return (
+                                    <div
+                                        key={service.key}
+                                        onClick={() => editing && toggleService(service.key as keyof Company['serviceStatus'])}
+                                        className={`group relative overflow-hidden rounded-2xl border-2 p-5 transition-all duration-300 ${editing ? 'cursor-pointer hover:scale-[1.02] hover:shadow-lg' : ''
+                                            } ${isActive
+                                                ? 'border-primary bg-primary/5'
+                                                : 'border-border bg-card hover:border-border/80'
+                                            }`}
+                                    >
+                                        <div className="flex items-start gap-4 z-10 relative">
+                                            <div className={`h-12 w-12 rounded-xl flex items-center justify-center text-2xl transition-colors ${isActive ? 'bg-primary text-primary-foreground' : 'bg-secondary text-muted-foreground group-hover:bg-secondary/80'
+                                                }`}>
+                                                {service.icon}
+                                            </div>
+                                            <div className="flex-1">
+                                                <div className="flex items-center justify-between mb-1">
+                                                    <h4 className={`font-bold transition-colors ${isActive ? 'text-primary' : 'text-foreground'}`}>
+                                                        {service.label}
+                                                    </h4>
+                                                    {isActive && (
+                                                        <span className="h-2 w-2 rounded-full bg-primary animate-pulse" />
+                                                    )}
+                                                </div>
+                                                <p className="text-xs text-muted-foreground font-medium">
+                                                    {service.description}
+                                                </p>
+                                            </div>
+
+                                            {/* Custom Toggle for editing mode */}
+                                            {editing && (
+                                                <div className={`w-12 h-6 rounded-full p-1 transition-colors duration-300 ${isActive ? 'bg-primary' : 'bg-input'
+                                                    }`}>
+                                                    <div className={`w-4 h-4 rounded-full bg-white shadow-sm transition-transform duration-300 ${isActive ? 'translate-x-6' : 'translate-x-0'
+                                                        }`} />
+                                                </div>
+                                            )}
+                                        </div>
+                                    </div>
+                                );
+                            })}
+                        </div>
+                    </div>
+
+                    <div className="rounded-3xl border border-border/60 bg-card p-6 shadow-sm">
+                        <h3 className="text-lg font-bold mb-6 flex items-center gap-2">
+                            <span className="p-2 rounded-lg bg-yellow-50 text-yellow-600 dark:bg-yellow-900/30">📝</span>
+                            Call Notes
+                        </h3>
+                        {editing ? (
+                            <textarea
+                                value={formData.notes || ''}
+                                onChange={(e) => setFormData({ ...formData, notes: e.target.value })}
+                                className="w-full h-40 bg-secondary/50 border border-transparent focus:border-primary focus:bg-background rounded-xl p-4 transition-all outline-none font-medium resize-none"
+                                placeholder="Add important notes here..."
+                            />
+                        ) : (
+                            <div className="prose prose-sm text-muted-foreground">
+                                {company.notes || 'No notes available.'}
+                            </div>
+                        )}
+                    </div>
+                </div>
+            </div>
+
+            {/* Business Contacts Section */}
+            <div className="grid lg:grid-cols-3 gap-8">
+                {/* Left Column: Interactive List & Edit View */}
+                <div className="lg:col-span-1 rounded-3xl border border-border/60 bg-card p-6 shadow-sm flex flex-col h-[500px]">
+                    <div className="flex items-center justify-between mb-6">
+                        <h3 className="text-lg font-bold flex items-center gap-2">
+                            <span className="p-2 rounded-lg bg-purple-50 text-purple-600 dark:bg-purple-900/30">👥</span>
+                            Business Contacts
+                        </h3>
+                        <button
+                            onClick={() => {
+                                setIsAddingMember(true);
+                                setSelectedMember(null);
+                                setMemberFormData({ name: '', role: '', email: '', phone: '' });
+                            }}
+                            className="h-8 w-8 rounded-full bg-primary/10 text-primary flex items-center justify-center hover:bg-primary hover:text-white transition-colors"
+                        >
+                            +
+                        </button>
+                    </div>
+
+                    {(isAddingMember || selectedMember) ? (
+                        <div className="space-y-4 animate-fade-in flex-1 overflow-y-auto pr-2">
+                            <div>
+                                <label className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-1 block">Name</label>
+                                <input
+                                    type="text"
+                                    value={memberFormData.name || ''}
+                                    onChange={e => setMemberFormData({...memberFormData, name: e.target.value})}
+                                    className="w-full bg-secondary/50 border border-transparent focus:border-primary focus:bg-background rounded-xl px-3 py-2 text-sm outline-none"
+                                />
+                            </div>
+                            <div>
+                                <label className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-1 block">Role</label>
+                                <input
+                                    type="text"
+                                    value={memberFormData.role || ''}
+                                    onChange={e => setMemberFormData({...memberFormData, role: e.target.value})}
+                                    className="w-full bg-secondary/50 border border-transparent focus:border-primary focus:bg-background rounded-xl px-3 py-2 text-sm outline-none"
+                                />
+                            </div>
+                            <div>
+                                <label className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-1 block">Email (Internal)</label>
+                                <input
+                                    type="email"
+                                    value={memberFormData.email || ''}
+                                    onChange={e => setMemberFormData({...memberFormData, email: e.target.value})}
+                                    className="w-full bg-secondary/50 border border-transparent focus:border-primary focus:bg-background rounded-xl px-3 py-2 text-sm outline-none"
+                                />
+                            </div>
+                            <div>
+                                <label className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-1 block">Phone (Internal)</label>
+                                <input
+                                    type="tel"
+                                    value={memberFormData.phone || ''}
+                                    onChange={e => setMemberFormData({...memberFormData, phone: e.target.value})}
+                                    className="w-full bg-secondary/50 border border-transparent focus:border-primary focus:bg-background rounded-xl px-3 py-2 text-sm outline-none"
+                                />
+                            </div>
+                            <div className="flex gap-2 pt-2">
+                                <button
+                                    onClick={handleSaveMember}
+                                    className="flex-1 bg-primary text-white text-sm font-medium py-2 rounded-xl hover:bg-primary/90 transition-colors"
+                                >
+                                    Save
+                                </button>
+                                <button
+                                    onClick={() => {
+                                        setIsAddingMember(false);
+                                        setSelectedMember(null);
+                                    }}
+                                    className="flex-1 bg-secondary text-foreground text-sm font-medium py-2 rounded-xl hover:bg-secondary/80 transition-colors"
+                                >
+                                    Cancel
+                                </button>
+                            </div>
+                        </div>
+                    ) : (
+                        <div className="space-y-3 overflow-y-auto flex-1 pr-2">
+                            {teamMembers.length === 0 ? (
+                                <p className="text-sm text-muted-foreground text-center py-8">No contacts added yet.</p>
+                            ) : (
+                                teamMembers.map(member => (
+                                    <div
+                                        key={member.id}
+                                        onClick={() => {
+                                            setSelectedMember(member);
+                                            setMemberFormData(member);
+                                            setIsAddingMember(false);
+                                        }}
+                                        className="p-3 rounded-xl border border-border/50 hover:border-primary/30 hover:bg-primary/5 cursor-pointer transition-all flex justify-between items-center group"
+                                    >
+                                        <div>
+                                            <p className="font-semibold text-sm">{member.name}</p>
+                                            <p className="text-xs text-muted-foreground">{member.role}</p>
+                                        </div>
+                                        <button 
+                                            onClick={(e) => { e.stopPropagation(); handleDeleteMember(member.id); }}
+                                            className="opacity-0 group-hover:opacity-100 text-red-500 hover:text-red-700 transition-opacity p-1"
+                                        >
+                                            🗑️
+                                        </button>
+                                    </div>
+                                ))
+                            )}
+                        </div>
+                    )}
+                </div>
+
+                {/* Right Column: Table View */}
+                <div className="lg:col-span-2 rounded-3xl border border-border/60 bg-card p-6 shadow-sm overflow-hidden flex flex-col h-[500px]">
+                    <h3 className="text-lg font-bold mb-6 flex items-center gap-2">
+                        <span className="p-2 rounded-lg bg-teal-50 text-teal-600 dark:bg-teal-900/30">📋</span>
+                        Contact Directory
+                    </h3>
+                    <div className="overflow-x-auto overflow-y-auto flex-1">
+                        <table className="w-full text-sm text-left relative">
+                            <thead className="text-xs text-muted-foreground uppercase bg-secondary/30 sticky top-0 backdrop-blur-md">
+                                <tr>
+                                    <th className="px-4 py-3 rounded-tl-xl">Name</th>
+                                    <th className="px-4 py-3">Role</th>
+                                    <th className="px-4 py-3">Email</th>
+                                    <th className="px-4 py-3 rounded-tr-xl">Phone</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {teamMembers.map(member => (
+                                    <tr key={member.id} className="border-b border-border/50 hover:bg-secondary/10 transition-colors">
+                                        <td className="px-4 py-3 font-medium">{member.name}</td>
+                                        <td className="px-4 py-3 text-muted-foreground">{member.role}</td>
+                                        <td className="px-4 py-3">
+                                            {member.email ? <a href={`mailto:${member.email}`} className="text-primary hover:underline">{member.email}</a> : <span className="text-muted-foreground/50">-</span>}
+                                        </td>
+                                        <td className="px-4 py-3">
+                                            {member.phone ? <a href={`tel:${member.phone}`} className="text-primary hover:underline">{member.phone}</a> : <span className="text-muted-foreground/50">-</span>}
+                                        </td>
+                                    </tr>
+                                ))}
+                                {teamMembers.length === 0 && (
+                                    <tr>
+                                        <td colSpan={4} className="px-4 py-8 text-center text-muted-foreground">
+                                            No directory entries found. Add contacts on the left.
+                                        </td>
+                                    </tr>
+                                )}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+        </div>
+    );
+}
