@@ -12,7 +12,8 @@ const router = new Hono<AppEnv>();
 const teamMemberSchema = z.object({
     name: z.string().min(1),
     role: z.string().min(1),
-    email: z.string().email().optional().nullable(),
+    // The form sends an empty string when the email is left blank
+    email: z.literal('').transform(() => null).or(z.string().email()).optional().nullable(),
     phone: z.string().optional().nullable(),
 });
 

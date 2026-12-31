@@ -2,7 +2,8 @@ import { sql } from 'drizzle-orm';
 import { check, index, integer, real, sqliteTable, text, type AnySQLiteColumn } from 'drizzle-orm/sqlite-core';
 
 export const ROLES = ['ADMIN', 'CALLER'] as const;
-export const COMPANY_STATUSES = ['HOT_LEAD', 'FOLLOW_UP', 'NEW', 'COLD'] as const;
+// CLOSED is shown as "Client"
+export const COMPANY_STATUSES = ['HOT_LEAD', 'FOLLOW_UP', 'NEW', 'COLD', 'CLOSED'] as const;
 export const SERVICE_TYPES = ['WEBSITE', 'SEO', 'SOCIAL_ADS', 'ORGANIC_SOCIAL', 'AUTOMATIONS'] as const;
 export const EMAIL_STATUSES = ['SCHEDULED', 'SENT', 'OPENED', 'CLICKED', 'BOUNCED', 'FAILED'] as const;
 

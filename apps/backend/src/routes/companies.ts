@@ -35,10 +35,14 @@ const createCompanySchema = z.object({
     socialMediaWeak: z.boolean().optional().nullable(),
     decisionMaker: z.string().optional().nullable(),
     nextFollowUpDate: z.string().datetime().optional().nullable(),
-    leadScore: z.number().int().min(1).max(10).optional().nullable(),
+    leadScore: z.number().int().min(0).max(100).optional().nullable(),
 });
 
-const updateCompanySchema = createCompanySchema.partial();
+// Imported companies can have no email or notes, and the edit page sends every field back
+const updateCompanySchema = createCompanySchema.partial().extend({
+    primaryEmail: z.string().email().or(z.literal('')).optional().nullable(),
+    notes: z.string().optional().nullable(),
+});
 
 /** Splits a validated body into Company columns and ServiceStatus columns. */
 const splitCompanyData = <T extends z.infer<typeof updateCompanySchema>>(data: T) => {

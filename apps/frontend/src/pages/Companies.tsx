@@ -150,14 +150,16 @@ export function Companies() {
                                             <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium border ${company.status === 'HOT_LEAD' ? 'bg-red-50 text-red-700 border-red-200' :
                                                 company.status === 'FOLLOW_UP' ? 'bg-yellow-50 text-yellow-700 border-yellow-200' :
                                                     company.status === 'NEW' ? 'bg-blue-50 text-blue-700 border-blue-200' :
+                                                        company.status === 'CLOSED' ? 'bg-emerald-50 text-emerald-700 border-emerald-200' :
                                                         'bg-gray-50 text-gray-600 border-gray-200'
                                                 }`}>
                                                 <span className={`w-1.5 h-1.5 rounded-full mr-1.5 ${company.status === 'HOT_LEAD' ? 'bg-red-500' :
                                                     company.status === 'FOLLOW_UP' ? 'bg-yellow-500' :
                                                         company.status === 'NEW' ? 'bg-blue-500' :
+                                                            company.status === 'CLOSED' ? 'bg-emerald-500' :
                                                             'bg-gray-400'
                                                     }`}></span>
-                                                {company.status.replace('_', ' ')}
+                                                {company.status === 'CLOSED' ? 'CLIENT' : company.status.replace('_', ' ')}
                                             </span>
                                         </td>
                                         <td className="px-6 py-4 text-right">
@@ -182,7 +184,7 @@ export function Companies() {
                                     📥 Import Companies
                                 </button>
                                 <button
-                                    onClick={() => alert('Add Company form coming soon!')}
+                                    onClick={() => setShowAddModal(true)}
                                     className="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground"
                                 >
                                     Add Company

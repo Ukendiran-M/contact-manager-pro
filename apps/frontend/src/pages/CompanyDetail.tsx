@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import api from '../lib/api';
 import { useToastStore } from '../stores/toastStore';
+import { toDateTimeLocal } from '../lib/utils';
 
 interface Company {
     id: string;
@@ -380,7 +381,7 @@ export function CompanyDetail() {
                             <div className="group">
                                 <label className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-1 block">Next Follow-up</label>
                                 {editing ? (
-                                    <input type="datetime-local" value={formData.nextFollowUpDate ? formData.nextFollowUpDate.substring(0, 16) : ''} onChange={(e) => setFormData({ ...formData, nextFollowUpDate: e.target.value ? new Date(e.target.value).toISOString() : null })} className="w-full bg-secondary/50 border border-transparent focus:border-primary focus:bg-background rounded-xl px-4 py-2 transition-all outline-none font-medium" />
+                                    <input type="datetime-local" value={toDateTimeLocal(formData.nextFollowUpDate)} onChange={(e) => setFormData({ ...formData, nextFollowUpDate: e.target.value ? new Date(e.target.value).toISOString() : null })} className="w-full bg-secondary/50 border border-transparent focus:border-primary focus:bg-background rounded-xl px-4 py-2 transition-all outline-none font-medium" />
                                 ) : (
                                     <div className="font-medium">{company.nextFollowUpDate ? new Date(company.nextFollowUpDate).toLocaleString() : '-'}</div>
                                 )}
@@ -418,9 +419,9 @@ export function CompanyDetail() {
                                 <div className="group">
                                     <label className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-1 block">Lead Score</label>
                                     {editing ? (
-                                        <input type="number" min="1" max="10" value={formData.leadScore || ''} onChange={(e) => setFormData({ ...formData, leadScore: parseInt(e.target.value) })} className="w-full bg-secondary/50 border border-transparent focus:border-primary focus:bg-background rounded-xl px-4 py-2 transition-all outline-none font-medium" />
+                                        <input type="number" min="0" max="100" value={formData.leadScore ?? ''} onChange={(e) => setFormData({ ...formData, leadScore: parseInt(e.target.value) })} className="w-full bg-secondary/50 border border-transparent focus:border-primary focus:bg-background rounded-xl px-4 py-2 transition-all outline-none font-medium" />
                                     ) : (
-                                        <div className="font-medium">{company.leadScore || '-'} / 10</div>
+                                        <div className="font-medium">{company.leadScore ?? '-'} / 100</div>
                                     )}
                                 </div>
                                 <div className="group">
