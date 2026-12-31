@@ -1,186 +1,111 @@
-import { Router, Request, Response } from 'express';
-import { asyncHandler } from '../middleware/errorHandler';
-import { prisma } from '../lib/prisma';
+import { and, count, eq, gte, sql, type AnyColumn } from 'drizzle-orm';
+import { Hono } from 'hono';
+import { companies, emails, users } from '../db/schema';
+import { readJson } from '../lib/request';
+import type { AppEnv } from '../types';
 
-const router = Router();
+const router = new Hono<AppEnv>();
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+const parseDays = (value: string | undefined): number => {
+    const days = parseInt(value ?? '7', 10);
+    return Number.isNaN(days) ? 7 : Math.min(Math.max(days, 1), 365);
+};
+
+const random = (range: number, min: number) => Math.floor(Math.random() * range) + min;
 
 // Get analytics summary
-router.get(
-    '/summary',
-    asyncHandler(async (req: Request, res: Response) => {
-        const { days = '7' } = req.query;
-        const numDays = parseInt(days as string);
+router.get('/summary', async (c) => {
+    const startDate = new Date(Date.now() - parseDays(c.req.query('days')) * DAY_MS);
+    const db = c.get('db');
 
-        const startDate = new Date();
-        startDate.setDate(startDate.getDate() - numDays);
+    const [[{ companiesAdded }], [{ emailsSent }]] = await db.batch([
+        db.select({ companiesAdded: count() }).from(companies).where(gte(companies.createdAt, startDate)),
+        db.select({ emailsSent: count() }).from(emails).where(and(eq(emails.status, 'SENT'), gte(emails.sentAt, startDate))),
+    ]);
 
-        // Get total companies added in period
-        const companiesAdded = await prisma.company.count({
-            where: {
-                createdAt: {
-                    gte: startDate,
-                },
+    // Mock data for calls and appointments (would come from a separate tracking system)
+    const callsMade = random(50, 20);
+    const appointmentsBooked = random(10, 3);
+
+    return c.json({
+        status: 'success',
+        data: {
+            totals: { appointmentsBooked, callsMade, emailsSent, companiesAdded },
+            rates: {
+                // Mock open and click rates
+                emailOpenRate: emailsSent > 0 ? 65 : 0,
+                emailClickRate: emailsSent > 0 ? 25 : 0,
+                appointmentRate: Number(((appointmentsBooked / callsMade) * 100).toFixed(1)),
             },
-        });
+        },
+    });
+});
 
-        // Get total campaigns
-        const totalCampaigns = await prisma.emailCampaign.count();
-        const activeCampaigns = await prisma.emailCampaign.count({
-            where: { isActive: true },
-        });
+// Get daily analytics, one entry per UTC calendar day ending today
+router.get('/daily', async (c) => {
+    const days = parseDays(c.req.query('days'));
+    const today = Math.floor(Date.now() / DAY_MS);
+    const firstDay = today - days + 1;
+    const startDate = new Date(firstDay * DAY_MS);
+    const db = c.get('db');
 
-        // Get total emails sent
-        const emailsSent = await prisma.email.count({
-            where: {
-                status: 'SENT',
-                sentAt: {
-                    gte: startDate,
-                },
-            },
-        });
+    // One grouped query per table instead of two queries per day
+    const dayOf = (column: AnyColumn) => sql<number>`${column} / ${sql.raw(String(DAY_MS))}`;
+    const [companyRows, emailRows] = await db.batch([
+        db.select({ day: dayOf(companies.createdAt), total: count() })
+            .from(companies)
+            .where(gte(companies.createdAt, startDate))
+            .groupBy(dayOf(companies.createdAt)),
+        db.select({ day: dayOf(emails.sentAt), total: count() })
+            .from(emails)
+            .where(and(eq(emails.status, 'SENT'), gte(emails.sentAt, startDate)))
+            .groupBy(dayOf(emails.sentAt)),
+    ]);
+    const companiesByDay = new Map(companyRows.map((row) => [row.day, row.total]));
+    const emailsByDay = new Map(emailRows.map((row) => [row.day, row.total]));
 
-        // Mock data for calls and appointments (would come from a separate tracking system)
-        const callsMade = Math.floor(Math.random() * 50) + 20;
-        const appointmentsBooked = Math.floor(Math.random() * 10) + 3;
+    const analytics = Array.from({ length: days }, (_, i) => {
+        const day = firstDay + i;
+        return {
+            date: new Date(day * DAY_MS).toISOString().slice(0, 10),
+            companiesAdded: companiesByDay.get(day) ?? 0,
+            emailsSent: emailsByDay.get(day) ?? 0,
+            callsMade: random(15, 5),
+            appointmentsBooked: random(3, 1),
+        };
+    });
 
-        // Calculate rates
-        const emailOpenRate = emailsSent > 0 ? ((emailsSent * 0.65) / emailsSent * 100).toFixed(1) : '0';
-        const emailClickRate = emailsSent > 0 ? ((emailsSent * 0.25) / emailsSent * 100).toFixed(1) : '0';
-        const appointmentRate = callsMade > 0 ? ((appointmentsBooked / callsMade) * 100).toFixed(1) : '0';
+    return c.json({ status: 'success', data: { analytics } });
+});
 
-        res.json({
-            status: 'success',
-            data: {
-                totals: {
-                    appointmentsBooked,
-                    callsMade,
-                    emailsSent,
-                    companiesAdded,
-                },
-                rates: {
-                    emailOpenRate: parseFloat(emailOpenRate),
-                    emailClickRate: parseFloat(emailClickRate),
-                    appointmentRate: parseFloat(appointmentRate),
-                },
-            },
-        });
-    })
-);
+// Record appointment (acknowledged only: there is no Appointment table yet)
+router.post('/appointment', async (c) => {
+    const { companyId, notes } = (await readJson(c)) as Record<string, unknown>;
+    return c.json({ status: 'success', data: { message: 'Appointment recorded', companyId, notes } }, 201);
+});
 
-// Get daily analytics
-router.get(
-    '/daily',
-    asyncHandler(async (req: Request, res: Response) => {
-        const { days = '7' } = req.query;
-        const numDays = parseInt(days as string);
+// Record call (acknowledged only: there is no Call table yet)
+router.post('/call', async (c) => {
+    const { companyId, duration, notes } = (await readJson(c)) as Record<string, unknown>;
+    return c.json({ status: 'success', data: { message: 'Call recorded', companyId, duration, notes } });
+});
 
-        const dailyData = [];
-        const today = new Date();
+// Get leaderboard (mock figures for each user)
+router.get('/leaderboard', async (c) => {
+    const rows = await c.get('db').select({ userId: users.id, name: users.name }).from(users);
 
-        for (let i = numDays - 1; i >= 0; i--) {
-            const date = new Date(today);
-            date.setDate(date.getDate() - i);
-            const dateStr = date.toISOString().split('T')[0];
+    const leaderboard = rows
+        .map((user) => ({
+            ...user,
+            companiesAdded: random(50, 10),
+            callsMade: random(100, 50),
+            appointmentsBooked: random(20, 5),
+        }))
+        .sort((a, b) => b.appointmentsBooked - a.appointmentsBooked);
 
-            const nextDate = new Date(date);
-            nextDate.setDate(nextDate.getDate() + 1);
-
-            // Count companies added on this day
-            const companiesAdded = await prisma.company.count({
-                where: {
-                    createdAt: {
-                        gte: date,
-                        lt: nextDate,
-                    },
-                },
-            });
-
-            // Count emails sent on this day
-            const emailsSent = await prisma.email.count({
-                where: {
-                    status: 'SENT',
-                    sentAt: {
-                        gte: date,
-                        lt: nextDate,
-                    },
-                },
-            });
-
-            dailyData.push({
-                date: dateStr,
-                companiesAdded,
-                emailsSent,
-                callsMade: Math.floor(Math.random() * 15) + 5,
-                appointmentsBooked: Math.floor(Math.random() * 3) + 1,
-            });
-        }
-
-        res.json({
-            status: 'success',
-            data: { analytics: dailyData },
-        });
-    })
-);
-
-// Record appointment
-router.post(
-    '/appointment',
-    asyncHandler(async (req: Request, res: Response) => {
-        const { companyId, notes } = req.body;
-
-        // In a real app, you'd store this in an Appointment table
-        // For now, we'll just acknowledge it
-        res.status(201).json({
-            status: 'success',
-            data: {
-                message: 'Appointment recorded',
-                companyId,
-                notes,
-            },
-        });
-    })
-);
-
-// Record call
-router.post(
-    '/call',
-    asyncHandler(async (req: Request, res: Response) => {
-        const { companyId, duration, notes } = req.body;
-
-        // In a real app, you'd store this in a Call table
-        // For now, we'll just acknowledge it
-        res.json({
-            status: 'success',
-            data: {
-                message: 'Call recorded',
-                companyId,
-                duration,
-                notes,
-            },
-        });
-    })
-);
-
-// Get leaderboard (top performers)
-router.get(
-    '/leaderboard',
-    asyncHandler(async (req: Request, res: Response) => {
-        // Get users
-        const users = await prisma.user.findMany();
-
-        const leaderboard = users.map(user => ({
-            userId: user.id,
-            name: user.name,
-            companiesAdded: Math.floor(Math.random() * 50) + 10,
-            callsMade: Math.floor(Math.random() * 100) + 50,
-            appointmentsBooked: Math.floor(Math.random() * 20) + 5,
-        })).sort((a, b) => b.appointmentsBooked - a.appointmentsBooked);
-
-        res.json({
-            status: 'success',
-            data: { leaderboard },
-        });
-    })
-);
+    return c.json({ status: 'success', data: { leaderboard } });
+});
 
 export default router;

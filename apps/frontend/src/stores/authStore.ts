@@ -13,7 +13,6 @@ interface AuthState {
     token: string | null;
     isAuthenticated: boolean;
     login: (email: string, password: string) => Promise<void>;
-    register: (email: string, password: string, name: string) => Promise<void>;
     logout: () => void;
     setUser: (user: User, token: string) => void;
 }
@@ -36,28 +35,6 @@ export const useAuthStore = create<AuthState>()(
                 if (!response.ok) {
                     const error = await response.json();
                     throw new Error(error.message || 'Login failed');
-                }
-
-                const { data } = await response.json();
-                set({
-                    user: data.user,
-                    token: data.token,
-                    isAuthenticated: true,
-                });
-                localStorage.setItem('token', data.token);
-            },
-
-            register: async (email: string, password: string, name: string) => {
-                const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:3000';
-                const response = await fetch(`${API_URL}/api/auth/register`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ email, password, name }),
-                });
-
-                if (!response.ok) {
-                    const error = await response.json();
-                    throw new Error(error.message || 'Registration failed');
                 }
 
                 const { data } = await response.json();

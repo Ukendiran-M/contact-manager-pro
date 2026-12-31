@@ -1,11 +1,23 @@
-import { Router, Request, Response } from 'express';
+import { and, desc, eq, sql } from 'drizzle-orm';
+import { Hono } from 'hono';
 import { z } from 'zod';
-import { asyncHandler, AppError } from '../middleware/errorHandler';
-import { prisma } from '../lib/prisma';
+import { jsonObjects } from '../db/json';
+import { COMPANY_STATUSES, companies, serviceStatuses } from '../db/schema';
+import { readJson } from '../lib/request';
+import { AppError } from '../middleware/errorHandler';
+import type { AppEnv } from '../types';
 
-const router = Router();
+const router = new Hono<AppEnv>();
 
 // Validation schemas
+const serviceFields = {
+    hasWebsite: z.boolean().optional(),
+    hasSEO: z.boolean().optional(),
+    hasSocialAds: z.boolean().optional(),
+    hasOrganicSocial: z.boolean().optional(),
+    hasAutomations: z.boolean().optional(),
+};
+
 const createCompanySchema = z.object({
     name: z.string().min(2),
     industry: z.string().min(2),
@@ -13,234 +25,148 @@ const createCompanySchema = z.object({
     primaryPhone: z.string(),
     primaryEmail: z.string().email(),
     notes: z.string().optional(),
-    status: z.enum(['HOT_LEAD', 'FOLLOW_UP', 'NEW', 'COLD']).optional(),
-    hasWebsite: z.boolean().optional(),
-    hasSEO: z.boolean().optional(),
-    hasSocialAds: z.boolean().optional(),
-    hasOrganicSocial: z.boolean().optional(),
-    hasAutomations: z.boolean().optional(),
+    status: z.enum(COMPANY_STATUSES).optional(),
+    ...serviceFields,
     city: z.string().optional().nullable(),
     websiteUrl: z.string().optional().nullable(),
     googleRating: z.number().optional().nullable(),
-    reviewCount: z.number().optional().nullable(),
+    reviewCount: z.number().int().optional().nullable(),
     websiteQuality: z.string().optional().nullable(),
     socialMediaWeak: z.boolean().optional().nullable(),
     decisionMaker: z.string().optional().nullable(),
     nextFollowUpDate: z.string().datetime().optional().nullable(),
-    leadScore: z.number().min(1).max(10).optional().nullable(),
+    leadScore: z.number().int().min(1).max(10).optional().nullable(),
 });
 
 const updateCompanySchema = createCompanySchema.partial();
 
+/** Splits a validated body into Company columns and ServiceStatus columns. */
+const splitCompanyData = <T extends z.infer<typeof updateCompanySchema>>(data: T) => {
+    const { hasWebsite, hasSEO, hasSocialAds, hasOrganicSocial, hasAutomations, nextFollowUpDate, ...company } = data;
+    return {
+        company: {
+            ...company,
+            // undefined leaves the column alone, null clears it
+            nextFollowUpDate: nextFollowUpDate ? new Date(nextFollowUpDate) : (nextFollowUpDate as null | undefined),
+        },
+        services: { hasWebsite, hasSEO, hasSocialAds, hasOrganicSocial, hasAutomations },
+    };
+};
+
+const findCompany = async (db: AppEnv['Variables']['db'], id: string) => {
+    const [row] = await db
+        .select({ company: companies, serviceStatus: serviceStatuses })
+        .from(companies)
+        .leftJoin(serviceStatuses, eq(serviceStatuses.companyId, companies.id))
+        .where(eq(companies.id, id));
+    if (!row) {
+        throw new AppError('Company not found', 404);
+    }
+    return { ...row.company, serviceStatus: row.serviceStatus };
+};
+
+const [companyJson, moreCompanyJson] = jsonObjects(companies);
+const [serviceStatusJson] = jsonObjects(serviceStatuses);
+
 // Get all companies
-router.get(
-    '/',
-    asyncHandler(async (req: Request, res: Response) => {
-        const { portfolioId, status } = req.query;
+router.get('/', async (c) => {
+    const { portfolioId, status } = c.req.query();
 
-        const where: any = {};
+    const rows = await c.get('db')
+        .select({
+            company: companyJson,
+            more: moreCompanyJson,
+            serviceStatus: sql<string | null>`case when ${serviceStatuses.id} is not null then ${serviceStatusJson} end`,
+        })
+        .from(companies)
+        .leftJoin(serviceStatuses, eq(serviceStatuses.companyId, companies.id))
+        .where(and(
+            portfolioId ? eq(companies.portfolioId, portfolioId) : undefined,
+            status ? eq(companies.status, status as (typeof COMPANY_STATUSES)[number]) : undefined,
+        ))
+        .orderBy(desc(companies.createdAt));
 
-        if (portfolioId) {
-            where.portfolioId = portfolioId as string;
-        }
+    // Merge the objects as text, without parsing them
+    const items = rows.map(({ company, more, serviceStatus }) =>
+        `${company.slice(0, -1)},${more.slice(1, -1)},"serviceStatus":${serviceStatus ?? 'null'}}`
+    );
 
-        if (status) {
-            where.status = status as string;
-        }
-
-        const companies = await prisma.company.findMany({
-            where,
-            include: {
-                serviceStatus: true,
-            },
-            orderBy: { createdAt: 'desc' },
-        });
-
-        res.json({
-            status: 'success',
-            data: { companies },
-        });
-    })
-);
+    return c.body(`{"status":"success","data":{"companies":[${items.join(',')}]}}`, 200, {
+        'Content-Type': 'application/json',
+    });
+});
 
 // Get company by ID
-router.get(
-    '/:id',
-    asyncHandler(async (req: Request, res: Response) => {
-        const company = await prisma.company.findUnique({
-            where: { id: req.params.id },
-            include: {
-                serviceStatus: true,
-            },
-        });
-
-        if (!company) {
-            throw new AppError('Company not found', 404);
-        }
-
-        res.json({
-            status: 'success',
-            data: { company },
-        });
-    })
-);
+router.get('/:id', async (c) => {
+    const company = await findCompany(c.get('db'), c.req.param('id'));
+    return c.json({ status: 'success', data: { company } });
+});
 
 // Create company
-router.post(
-    '/',
-    asyncHandler(async (req: Request, res: Response) => {
-        const data = createCompanySchema.parse(req.body);
+router.post('/', async (c) => {
+    const { company: companyData, services } = splitCompanyData(createCompanySchema.parse(await readJson(c)));
+    const db = c.get('db');
 
-        const company = await prisma.company.create({
-            data: {
-                name: data.name,
-                industry: data.industry,
-                portfolioId: data.portfolioId,
-                primaryPhone: data.primaryPhone,
-                primaryEmail: data.primaryEmail,
-                notes: data.notes,
-                status: data.status || 'NEW',
-                city: data.city,
-                websiteUrl: data.websiteUrl,
-                googleRating: data.googleRating,
-                reviewCount: data.reviewCount,
-                websiteQuality: data.websiteQuality,
-                socialMediaWeak: data.socialMediaWeak,
-                decisionMaker: data.decisionMaker,
-                nextFollowUpDate: data.nextFollowUpDate ? new Date(data.nextFollowUpDate) : undefined,
-                leadScore: data.leadScore,
-                serviceStatus: {
-                    create: {
-                        hasWebsite: data.hasWebsite ?? false,
-                        hasSEO: data.hasSEO ?? false,
-                        hasSocialAds: data.hasSocialAds ?? false,
-                        hasOrganicSocial: data.hasOrganicSocial ?? false,
-                        hasAutomations: data.hasAutomations ?? false,
-                    },
-                },
-            },
-            include: {
-                serviceStatus: true,
-            },
-        });
+    const id = crypto.randomUUID();
+    const [[company], [serviceStatus]] = await db.batch([
+        db.insert(companies).values({ ...companyData, id }).returning(),
+        db.insert(serviceStatuses).values({ ...services, companyId: id }).returning(),
+    ]);
 
-        res.status(201).json({
-            status: 'success',
-            data: { company },
-        });
-    })
-);
+    return c.json({ status: 'success', data: { company: { ...company, serviceStatus } } }, 201);
+});
 
 // Update company
-router.put(
-    '/:id',
-    asyncHandler(async (req: Request, res: Response) => {
-        const data = updateCompanySchema.parse(req.body);
+router.put('/:id', async (c) => {
+    const id = c.req.param('id');
+    const { company, services } = splitCompanyData(updateCompanySchema.parse(await readJson(c)));
+    const db = c.get('db');
 
-        // Separate service status fields from company fields
-        const { hasWebsite, hasSEO, hasSocialAds, hasOrganicSocial, hasAutomations, ...companyData } = data;
+    const [updated] = await db
+        .update(companies)
+        .set({ ...company, updatedAt: new Date() })
+        .where(eq(companies.id, id))
+        .returning({ id: companies.id });
+    if (!updated) {
+        throw new AppError('Company not found', 404);
+    }
 
-        // Update company basic info
-        const company = await prisma.company.update({
-            where: { id: req.params.id },
-            data: {
-                ...companyData,
-                updatedAt: new Date(),
-            },
-            include: {
-                serviceStatus: true,
-            },
-        });
+    // Create or update the service status if any service fields were provided
+    if (Object.values(services).some((value) => value !== undefined)) {
+        await db
+            .insert(serviceStatuses)
+            .values({ ...services, companyId: id })
+            .onConflictDoUpdate({ target: serviceStatuses.companyId, set: { ...services, updatedAt: new Date() } });
+    }
 
-        // Update service status if any service fields were provided
-        if (hasWebsite !== undefined || hasSEO !== undefined || hasSocialAds !== undefined ||
-            hasOrganicSocial !== undefined || hasAutomations !== undefined) {
-
-            const serviceStatusData: any = {};
-            if (hasWebsite !== undefined) serviceStatusData.hasWebsite = hasWebsite;
-            if (hasSEO !== undefined) serviceStatusData.hasSEO = hasSEO;
-            if (hasSocialAds !== undefined) serviceStatusData.hasSocialAds = hasSocialAds;
-            if (hasOrganicSocial !== undefined) serviceStatusData.hasOrganicSocial = hasOrganicSocial;
-            if (hasAutomations !== undefined) serviceStatusData.hasAutomations = hasAutomations;
-
-            if (company.serviceStatus) {
-                // Update existing service status
-                await prisma.serviceStatus.update({
-                    where: { companyId: company.id },
-                    data: serviceStatusData,
-                });
-            } else {
-                // Create service status if it doesn't exist
-                await prisma.serviceStatus.create({
-                    data: {
-                        companyId: company.id,
-                        ...serviceStatusData,
-                    },
-                });
-            }
-        }
-
-        // Fetch updated company with service status
-        const updatedCompany = await prisma.company.findUnique({
-            where: { id: req.params.id },
-            include: {
-                serviceStatus: true,
-            },
-        });
-
-        res.json({
-            status: 'success',
-            data: { company: updatedCompany },
-        });
-    })
-);
+    return c.json({ status: 'success', data: { company: await findCompany(db, id) } });
+});
 
 // Delete company
-router.delete(
-    '/:id',
-    asyncHandler(async (req: Request, res: Response) => {
-        await prisma.company.delete({
-            where: { id: req.params.id },
-        });
+router.delete('/:id', async (c) => {
+    const [deleted] = await c.get('db')
+        .delete(companies)
+        .where(eq(companies.id, c.req.param('id')))
+        .returning({ id: companies.id });
+    if (!deleted) {
+        throw new AppError('Company not found', 404);
+    }
 
-        res.status(204).send();
-    })
-);
+    return c.body(null, 204);
+});
 
 // Get service gaps for a company
-router.get(
-    '/:id/service-gaps',
-    asyncHandler(async (req: Request, res: Response) => {
-        const company = await prisma.company.findUnique({
-            where: { id: req.params.id },
-            include: {
-                serviceStatus: true,
-            },
-        });
+router.get('/:id/service-gaps', async (c) => {
+    const { serviceStatus } = await findCompany(c.get('db'), c.req.param('id'));
 
-        if (!company) {
-            throw new AppError('Company not found', 404);
-        }
+    const gaps: string[] = [];
+    if (!serviceStatus?.hasWebsite) gaps.push('WEBSITE');
+    if (!serviceStatus?.hasSEO) gaps.push('SEO');
+    if (!serviceStatus?.hasSocialAds) gaps.push('SOCIAL_ADS');
+    if (!serviceStatus?.hasOrganicSocial) gaps.push('ORGANIC_SOCIAL');
+    if (!serviceStatus?.hasAutomations) gaps.push('AUTOMATIONS');
 
-        const gaps = [];
-        const services = company.serviceStatus;
-
-        if (!services) {
-            // If no service status exists, all services are gaps
-            gaps.push('WEBSITE', 'SEO', 'SOCIAL_ADS', 'ORGANIC_SOCIAL', 'AUTOMATIONS');
-        } else {
-            if (!services.hasWebsite) gaps.push('WEBSITE');
-            if (!services.hasSEO) gaps.push('SEO');
-            if (!services.hasSocialAds) gaps.push('SOCIAL_ADS');
-            if (!services.hasOrganicSocial) gaps.push('ORGANIC_SOCIAL');
-            if (!services.hasAutomations) gaps.push('AUTOMATIONS');
-        }
-
-        res.json({
-            status: 'success',
-            data: { gaps },
-        });
-    })
-);
+    return c.json({ status: 'success', data: { gaps } });
+});
 
 export default router;

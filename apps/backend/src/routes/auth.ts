@@ -1,11 +1,14 @@
-import { Router, Request, Response } from 'express';
-import bcrypt from 'bcrypt';
+import { eq } from 'drizzle-orm';
+import { Hono } from 'hono';
 import { z } from 'zod';
-import { generateToken } from '../middleware/auth';
-import { asyncHandler, AppError } from '../middleware/errorHandler';
-import { prisma } from '../lib/prisma';
+import { portfolios, users } from '../db/schema';
+import { hashPassword, isLegacyHash, verifyPassword } from '../lib/password';
+import { readJson } from '../lib/request';
+import { authMiddleware, generateToken } from '../middleware/auth';
+import { AppError, isConstraintError } from '../middleware/errorHandler';
+import type { AppEnv } from '../types';
 
-const router = Router();
+const router = new Hono<AppEnv>();
 
 // Validation schemas
 const registerSchema = z.object({
@@ -19,139 +22,80 @@ const loginSchema = z.object({
     password: z.string(),
 });
 
-// Register endpoint
-router.post(
-    '/register',
-    asyncHandler(async (req: Request, res: Response) => {
-        const { email, password, name } = registerSchema.parse(req.body);
+// Register endpoint. Every user can see and edit all companies, so it stays closed unless explicitly enabled.
+router.post('/register', async (c) => {
+    if (c.env.ALLOW_REGISTRATION !== 'true') {
+        throw new AppError('Registration is closed', 403);
+    }
 
-        // Check if user exists
-        const existingUser = await prisma.user.findUnique({
-            where: { email },
+    const { email, password, name } = registerSchema.parse(await readJson(c));
+    const db = c.get('db');
+
+    const [existingUser] = await db.select({ id: users.id }).from(users).where(eq(users.email, email));
+    if (existingUser) {
+        throw new AppError('User already exists', 400);
+    }
+
+    // Create user with default portfolio
+    const id = crypto.randomUUID();
+    const hashedPassword = await hashPassword(password);
+    const [[user]] = await db
+        .batch([
+            db.insert(users).values({ id, email, password: hashedPassword, name }).returning(),
+            db.insert(portfolios).values({ name: 'My Portfolio', description: 'Default portfolio', userId: id }),
+        ])
+        .catch((error) => {
+            throw isConstraintError(error, 'UNIQUE') ? new AppError('User already exists', 400) : error;
         });
 
-        if (existingUser) {
-            throw new AppError('User already exists', 400);
-        }
+    const token = await generateToken({ userId: user.id, email: user.email, role: user.role }, c.env);
 
-        // Hash password
-        const hashedPassword = await bcrypt.hash(password, 10);
-
-        // Create user with default portfolio
-        const user = await prisma.user.create({
-            data: {
-                email,
-                password: hashedPassword,
-                name,
-                role: 'CALLER',
-                portfolios: {
-                    create: {
-                        name: 'My Portfolio',
-                        description: 'Default portfolio',
-                    },
-                },
-            },
-            include: {
-                portfolios: true,
-            },
-        });
-
-        // Generate token
-        const token = generateToken({
-            userId: user.id,
-            email: user.email,
-            role: user.role,
-        });
-
-        res.status(201).json({
-            status: 'success',
-            data: {
-                user: {
-                    id: user.id,
-                    email: user.email,
-                    name: user.name,
-                    role: user.role,
-                    createdAt: user.createdAt,
-                },
-                token,
-            },
-        });
-    })
-);
+    return c.json({
+        status: 'success',
+        data: {
+            user: { id: user.id, email: user.email, name: user.name, role: user.role, createdAt: user.createdAt },
+            token,
+        },
+    }, 201);
+});
 
 // Login endpoint
-router.post(
-    '/login',
-    asyncHandler(async (req: Request, res: Response) => {
-        const { email, password } = loginSchema.parse(req.body);
+router.post('/login', async (c) => {
+    const { email, password } = loginSchema.parse(await readJson(c));
+    const db = c.get('db');
 
-        // Find user
-        const user = await prisma.user.findUnique({
-            where: { email },
-        });
+    const [user] = await db.select().from(users).where(eq(users.email, email));
+    if (!user || !(await verifyPassword(password, user.password))) {
+        throw new AppError('Invalid credentials', 401);
+    }
 
-        if (!user) {
-            throw new AppError('Invalid credentials', 401);
-        }
+    if (isLegacyHash(user.password)) {
+        await db.update(users).set({ password: await hashPassword(password) }).where(eq(users.id, user.id));
+    }
 
-        // Verify password
-        const isValidPassword = await bcrypt.compare(password, user.password);
+    const token = await generateToken({ userId: user.id, email: user.email, role: user.role }, c.env);
 
-        if (!isValidPassword) {
-            throw new AppError('Invalid credentials', 401);
-        }
-
-        // Generate token
-        const token = generateToken({
-            userId: user.id,
-            email: user.email,
-            role: user.role,
-        });
-
-        res.json({
-            status: 'success',
-            data: {
-                user: {
-                    id: user.id,
-                    email: user.email,
-                    name: user.name,
-                    role: user.role,
-                },
-                token,
-            },
-        });
-    })
-);
+    return c.json({
+        status: 'success',
+        data: {
+            user: { id: user.id, email: user.email, name: user.name, role: user.role },
+            token,
+        },
+    });
+});
 
 // Get current user
-router.get(
-    '/me',
-    asyncHandler(async (req: Request, res: Response) => {
-        if (!req.user) {
-            throw new AppError('Not authenticated', 401);
-        }
+router.get('/me', authMiddleware, async (c) => {
+    const [user] = await c.get('db')
+        .select({ id: users.id, email: users.email, name: users.name, role: users.role, createdAt: users.createdAt })
+        .from(users)
+        .where(eq(users.id, c.get('user').userId));
 
-        const user = await prisma.user.findUnique({
-            where: { id: req.user.userId },
-        });
+    if (!user) {
+        throw new AppError('User not found', 404);
+    }
 
-        if (!user) {
-            throw new AppError('User not found', 404);
-        }
-
-        res.json({
-            status: 'success',
-            data: {
-                user: {
-                    id: user.id,
-                    email: user.email,
-                    name: user.name,
-                    role: user.role,
-                    createdAt: user.createdAt,
-                },
-            },
-        });
-    })
-);
+    return c.json({ status: 'success', data: { user } });
+});
 
 export default router;

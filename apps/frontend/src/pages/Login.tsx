@@ -99,13 +99,6 @@ export function Login() {
                             )}
                         </button>
                     </form>
-
-                    <p className="px-8 text-center text-sm text-muted-foreground">
-                        Don't have an account?{' '}
-                        <a href="/register" className="underline underline-offset-4 hover:text-primary transition-colors">
-                            Sign up
-                        </a>
-                    </p>
                 </div>
             </div>
 

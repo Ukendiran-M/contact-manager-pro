@@ -9,3 +9,8 @@ build
 coverage
 *.log
 .DS_Store
+
+# Cloudflare Workers
+.wrangler
+.dev.vars
+.data

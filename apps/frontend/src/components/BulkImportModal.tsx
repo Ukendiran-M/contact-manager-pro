@@ -4,6 +4,10 @@ import { parseCSV, parseExcel, downloadTemplate } from '../lib/csvParser';
 import { useToastStore } from '../stores/toastStore';
 import api from '../lib/api';
 
+// The API runs on the Cloudflare Workers free plan, which limits CPU time per
+// request, so large files are sent in several smaller requests.
+const IMPORT_BATCH_SIZE = 100;
+
 interface BulkImportModalProps {
     isOpen: boolean;
     onClose: () => void;
@@ -114,13 +118,19 @@ export function BulkImportModal({ isOpen, onClose, portfolioId, onSuccess }: Bul
             // For now let's just use what was successfully parsed in preview
         }
 
-        try {
-            const response = await api.post('/api/import/bulk-import', {
-                companies: preview, // Use parsed data
-                portfolioId,
-            });
+        let imported = 0;
+        let failed = 0;
 
-            const { imported, failed } = response.data.data;
+        try {
+            for (let i = 0; i < preview.length; i += IMPORT_BATCH_SIZE) {
+                const response = await api.post('/api/import/bulk-import', {
+                    companies: preview.slice(i, i + IMPORT_BATCH_SIZE), // Use parsed data
+                    portfolioId,
+                });
+                imported += response.data.data.imported;
+                failed += response.data.data.failed;
+            }
+
             addToast(`Successfully imported ${imported} companies!`, 'success');
 
             if (failed > 0) {
@@ -130,7 +140,15 @@ export function BulkImportModal({ isOpen, onClose, portfolioId, onSuccess }: Bul
             onSuccess();
             onClose();
         } catch (error: any) {
-            addToast(error.response?.data?.message || 'Import failed', 'error');
+            const message = error.response?.data?.message || 'Import failed';
+            if (imported > 0) {
+                // Earlier batches are already saved: drop them so a retry does not duplicate them
+                setPreview(preview.slice(imported + failed));
+                addToast(`${message}. The first ${imported} companies were imported; retry to import the rest.`, 'error');
+                onSuccess();
+            } else {
+                addToast(message, 'error');
+            }
         } finally {
             setImporting(false);
         }

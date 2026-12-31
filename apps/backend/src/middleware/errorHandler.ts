@@ -1,50 +1,34 @@
-import { Request, Response, NextFunction } from 'express';
+import type { ErrorHandler } from 'hono';
+import type { ContentfulStatusCode } from 'hono/utils/http-status';
+import { ZodError } from 'zod';
 
 export class AppError extends Error {
-    statusCode: number;
-    isOperational: boolean;
-
-    constructor(message: string, statusCode: number) {
+    constructor(message: string, readonly statusCode: ContentfulStatusCode) {
         super(message);
-        this.statusCode = statusCode;
-        this.isOperational = true;
-
-        Error.captureStackTrace(this, this.constructor);
     }
 }
 
-export const errorHandler = (
-    err: Error | AppError,
-    req: Request,
-    res: Response,
-    next: NextFunction
-) => {
-    if (err instanceof AppError) {
-        return res.status(err.statusCode).json({
-            status: 'error',
-            message: err.message,
-        });
+/** Drizzle wraps D1 errors, so the constraint text can be on the cause. */
+export const isConstraintError = (err: unknown, constraint: 'UNIQUE' | 'FOREIGN KEY'): boolean => {
+    for (let current = err; current instanceof Error; current = current.cause) {
+        if (current.message.includes(`${constraint} constraint failed`)) return true;
     }
-
-    if (err.name === 'ZodError') {
-        return res.status(400).json({
-            status: 'error',
-            message: 'Validation failed',
-            errors: (err as any).errors,
-        });
-    }
-
-    // Log unexpected errors
-    console.error('ERROR 💥:', err);
-
-    return res.status(500).json({
-        status: 'error',
-        message: process.env.NODE_ENV === 'development' ? err.message : 'Internal server error',
-    });
+    return false;
 };
 
-export const asyncHandler = (fn: Function) => {
-    return (req: Request, res: Response, next: NextFunction) => {
-        Promise.resolve(fn(req, res, next)).catch(next);
-    };
+export const errorHandler: ErrorHandler = (err, c) => {
+    if (err instanceof AppError) {
+        return c.json({ status: 'error', message: err.message }, err.statusCode);
+    }
+
+    if (err instanceof ZodError) {
+        return c.json({ status: 'error', message: 'Validation failed', errors: err.issues }, 400);
+    }
+
+    if (isConstraintError(err, 'FOREIGN KEY')) {
+        return c.json({ status: 'error', message: 'Referenced record does not exist' }, 400);
+    }
+
+    console.error('Unhandled error:', err);
+    return c.json({ status: 'error', message: 'Internal server error' }, 500);
 };

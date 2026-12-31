@@ -1,9 +1,13 @@
-import { Router, Request, Response } from 'express';
+import { and, asc, eq } from 'drizzle-orm';
+import { Hono } from 'hono';
 import { z } from 'zod';
-import { asyncHandler, AppError } from '../middleware/errorHandler';
-import { prisma } from '../lib/prisma';
+import { companies, teamMembers } from '../db/schema';
+import { readJson } from '../lib/request';
+import { AppError } from '../middleware/errorHandler';
+import type { AppEnv } from '../types';
 
-const router = Router({ mergeParams: true }); // mergeParams to access :companyId
+// Mounted at /api/companies/:companyId/team-members
+const router = new Hono<AppEnv>();
 
 const teamMemberSchema = z.object({
     name: z.string().min(1),
@@ -14,76 +18,58 @@ const teamMemberSchema = z.object({
 
 const updateTeamMemberSchema = teamMemberSchema.partial();
 
-// GET /api/companies/:companyId/team-members
-router.get(
-    '/',
-    asyncHandler(async (req: Request, res: Response) => {
-        const { companyId } = req.params;
+const memberOfCompany = (companyId: string, memberId: string) =>
+    and(eq(teamMembers.id, memberId), eq(teamMembers.companyId, companyId));
 
-        const members = await prisma.teamMember.findMany({
-            where: { companyId },
-            orderBy: { createdAt: 'asc' },
-        });
+router.get('/', async (c) => {
+    const companyId = c.req.param('companyId' as never) as string;
 
-        res.json({ status: 'success', data: { members } });
-    })
-);
+    const members = await c.get('db')
+        .select()
+        .from(teamMembers)
+        .where(eq(teamMembers.companyId, companyId))
+        .orderBy(asc(teamMembers.createdAt));
 
-// POST /api/companies/:companyId/team-members
-router.post(
-    '/',
-    asyncHandler(async (req: Request, res: Response) => {
-        const { companyId } = req.params;
-        const data = teamMemberSchema.parse(req.body);
+    return c.json({ status: 'success', data: { members } });
+});
 
-        // Verify company exists
-        const company = await prisma.company.findUnique({ where: { id: companyId } });
-        if (!company) throw new AppError('Company not found', 404);
+router.post('/', async (c) => {
+    const companyId = c.req.param('companyId' as never) as string;
+    const data = teamMemberSchema.parse(await readJson(c));
+    const db = c.get('db');
 
-        const member = await prisma.teamMember.create({
-            data: { companyId, ...data },
-        });
+    const [company] = await db.select({ id: companies.id }).from(companies).where(eq(companies.id, companyId));
+    if (!company) throw new AppError('Company not found', 404);
 
-        res.status(201).json({ status: 'success', data: { member } });
-    })
-);
+    const [member] = await db.insert(teamMembers).values({ companyId, ...data }).returning();
 
-// PUT /api/companies/:companyId/team-members/:memberId
-router.put(
-    '/:memberId',
-    asyncHandler(async (req: Request, res: Response) => {
-        const { companyId, memberId } = req.params;
-        const data = updateTeamMemberSchema.parse(req.body);
+    return c.json({ status: 'success', data: { member } }, 201);
+});
 
-        const existing = await prisma.teamMember.findFirst({
-            where: { id: memberId, companyId },
-        });
-        if (!existing) throw new AppError('Team member not found', 404);
+router.put('/:memberId', async (c) => {
+    const companyId = c.req.param('companyId' as never) as string;
+    const data = updateTeamMemberSchema.parse(await readJson(c));
 
-        const member = await prisma.teamMember.update({
-            where: { id: memberId },
-            data,
-        });
+    const [member] = await c.get('db')
+        .update(teamMembers)
+        .set({ ...data, updatedAt: new Date() })
+        .where(memberOfCompany(companyId, c.req.param('memberId')))
+        .returning();
+    if (!member) throw new AppError('Team member not found', 404);
 
-        res.json({ status: 'success', data: { member } });
-    })
-);
+    return c.json({ status: 'success', data: { member } });
+});
 
-// DELETE /api/companies/:companyId/team-members/:memberId
-router.delete(
-    '/:memberId',
-    asyncHandler(async (req: Request, res: Response) => {
-        const { companyId, memberId } = req.params;
+router.delete('/:memberId', async (c) => {
+    const companyId = c.req.param('companyId' as never) as string;
 
-        const existing = await prisma.teamMember.findFirst({
-            where: { id: memberId, companyId },
-        });
-        if (!existing) throw new AppError('Team member not found', 404);
+    const [deleted] = await c.get('db')
+        .delete(teamMembers)
+        .where(memberOfCompany(companyId, c.req.param('memberId')))
+        .returning({ id: teamMembers.id });
+    if (!deleted) throw new AppError('Team member not found', 404);
 
-        await prisma.teamMember.delete({ where: { id: memberId } });
-
-        res.status(204).send();
-    })
-);
+    return c.body(null, 204);
+});
 
 export default router;

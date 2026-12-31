@@ -1,9 +1,15 @@
-import { Router, Request, Response } from 'express';
+import { and, asc, desc, eq, not } from 'drizzle-orm';
+import { Hono } from 'hono';
 import { z } from 'zod';
-import { asyncHandler, AppError } from '../middleware/errorHandler';
-import { prisma } from '../lib/prisma';
+import { emailCampaigns, emails, SERVICE_TYPES } from '../db/schema';
+import { readJson } from '../lib/request';
+import { AppError } from '../middleware/errorHandler';
+import type { AppEnv } from '../types';
 
-const router = Router();
+const router = new Hono<AppEnv>();
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const FINAL_STAGE = 5;
 
 // Email templates for each service and stage
 const EMAIL_TEMPLATES = {
@@ -49,211 +55,126 @@ const EMAIL_TEMPLATES = {
     ],
 };
 
+type ServiceType = (typeof SERVICE_TYPES)[number];
+
 // Validation schemas
 const createCampaignSchema = z.object({
     companyId: z.string(),
-    serviceType: z.enum(['WEBSITE', 'SEO', 'SOCIAL_ADS', 'ORGANIC_SOCIAL', 'AUTOMATIONS']),
+    serviceType: z.enum(SERVICE_TYPES),
 });
 
+const findCampaign = async (db: AppEnv['Variables']['db'], id: string) => {
+    const [[campaign], campaignEmails] = await db.batch([
+        db.select().from(emailCampaigns).where(eq(emailCampaigns.id, id)),
+        db.select().from(emails).where(eq(emails.campaignId, id)).orderBy(asc(emails.stage)),
+    ]);
+    if (!campaign) {
+        throw new AppError('Campaign not found', 404);
+    }
+    return { ...campaign, emails: campaignEmails };
+};
+
 // Get all campaigns
-router.get(
-    '/',
-    asyncHandler(async (req: Request, res: Response) => {
-        const { companyId, serviceType, isActive } = req.query;
+router.get('/', async (c) => {
+    const { companyId, serviceType, isActive } = c.req.query();
 
-        const where: any = {};
+    const campaigns = await c.get('db')
+        .select()
+        .from(emailCampaigns)
+        .where(and(
+            companyId ? eq(emailCampaigns.companyId, companyId) : undefined,
+            serviceType ? eq(emailCampaigns.serviceType, serviceType as ServiceType) : undefined,
+            isActive !== undefined ? eq(emailCampaigns.isActive, isActive === 'true') : undefined,
+        ))
+        .orderBy(desc(emailCampaigns.createdAt));
 
-        if (companyId) {
-            where.companyId = companyId as string;
-        }
-
-        if (serviceType) {
-            where.serviceType = serviceType as string;
-        }
-
-        if (isActive !== undefined) {
-            where.isActive = isActive === 'true';
-        }
-
-        const campaigns = await prisma.emailCampaign.findMany({
-            where,
-            orderBy: { createdAt: 'desc' },
-        });
-
-        res.json({
-            status: 'success',
-            data: { campaigns },
-        });
-    })
-);
+    return c.json({ status: 'success', data: { campaigns } });
+});
 
 // Get campaign by ID
-router.get(
-    '/:id',
-    asyncHandler(async (req: Request, res: Response) => {
-        const campaign = await prisma.emailCampaign.findUnique({
-            where: { id: req.params.id },
-            include: {
-                emails: {
-                    orderBy: { stage: 'asc' },
-                },
-            },
-        });
+router.get('/:id', async (c) => {
+    const campaign = await findCampaign(c.get('db'), c.req.param('id'));
+    return c.json({ status: 'success', data: { campaign } });
+});
 
-        if (!campaign) {
-            throw new AppError('Campaign not found', 404);
-        }
+// Create campaign with its first email
+router.post('/', async (c) => {
+    const { companyId, serviceType } = createCampaignSchema.parse(await readJson(c));
+    const db = c.get('db');
 
-        res.json({
-            status: 'success',
-            data: { campaign },
-        });
-    })
-);
+    const id = crypto.randomUUID();
+    const { subject, body } = EMAIL_TEMPLATES[serviceType][0];
+    const [[campaign], campaignEmails] = await db.batch([
+        db.insert(emailCampaigns)
+            .values({ id, companyId, serviceType, nextScheduledAt: new Date(Date.now() + DAY_MS) })
+            .returning(),
+        db.insert(emails).values({ campaignId: id, stage: 0, subject, body }).returning(),
+    ]);
 
-// Create campaign
-router.post(
-    '/',
-    asyncHandler(async (req: Request, res: Response) => {
-        const data = createCampaignSchema.parse(req.body);
-
-        // Create campaign with first email
-        const template = EMAIL_TEMPLATES[data.serviceType][0];
-
-        const campaign = await prisma.emailCampaign.create({
-            data: {
-                companyId: data.companyId,
-                serviceType: data.serviceType,
-                currentStage: 0,
-                isActive: true,
-                nextScheduledAt: new Date(Date.now() + 24 * 60 * 60 * 1000), // 24 hours from now
-                emails: {
-                    create: {
-                        stage: 0,
-                        subject: template.subject,
-                        body: template.body,
-                        status: 'SCHEDULED',
-                    },
-                },
-            },
-            include: {
-                emails: true,
-            },
-        });
-
-        res.status(201).json({
-            status: 'success',
-            data: { campaign },
-        });
-    })
-);
+    return c.json({ status: 'success', data: { campaign: { ...campaign, emails: campaignEmails } } }, 201);
+});
 
 // Progress campaign to next stage
-router.post(
-    '/:id/progress',
-    asyncHandler(async (req: Request, res: Response) => {
-        const campaign = await prisma.emailCampaign.findUnique({
-            where: { id: req.params.id },
-        });
+router.post('/:id/progress', async (c) => {
+    const id = c.req.param('id');
+    const db = c.get('db');
 
-        if (!campaign) {
-            throw new AppError('Campaign not found', 404);
-        }
+    const [campaign] = await db.select().from(emailCampaigns).where(eq(emailCampaigns.id, id));
+    if (!campaign) {
+        throw new AppError('Campaign not found', 404);
+    }
+    if (campaign.currentStage >= FINAL_STAGE) {
+        throw new AppError('Campaign already at final stage', 400);
+    }
 
-        if (campaign.currentStage >= 5) {
-            throw new AppError('Campaign already at final stage', 400);
-        }
+    const nextStage = campaign.currentStage + 1;
+    const { subject, body } = EMAIL_TEMPLATES[campaign.serviceType][nextStage];
+    await db.batch([
+        db.update(emailCampaigns)
+            .set({ currentStage: nextStage, nextScheduledAt: new Date(Date.now() + 3 * DAY_MS) })
+            .where(eq(emailCampaigns.id, id)),
+        db.insert(emails).values({ campaignId: id, stage: nextStage, subject, body }),
+    ]);
 
-        const nextStage = campaign.currentStage + 1;
-        const template = EMAIL_TEMPLATES[campaign.serviceType as keyof typeof EMAIL_TEMPLATES][nextStage];
-
-        // Update campaign and create next email
-        const updatedCampaign = await prisma.emailCampaign.update({
-            where: { id: req.params.id },
-            data: {
-                currentStage: nextStage,
-                nextScheduledAt: new Date(Date.now() + 3 * 24 * 60 * 60 * 1000), // 3 days from now
-                emails: {
-                    create: {
-                        stage: nextStage,
-                        subject: template.subject,
-                        body: template.body,
-                        status: 'SCHEDULED',
-                    },
-                },
-            },
-            include: {
-                emails: true,
-            },
-        });
-
-        res.json({
-            status: 'success',
-            data: { campaign: updatedCampaign },
-        });
-    })
-);
+    return c.json({ status: 'success', data: { campaign: await findCampaign(db, id) } });
+});
 
 // Pause/Resume campaign
-router.patch(
-    '/:id/toggle',
-    asyncHandler(async (req: Request, res: Response) => {
-        const campaign = await prisma.emailCampaign.findUnique({
-            where: { id: req.params.id },
-        });
+router.patch('/:id/toggle', async (c) => {
+    const [campaign] = await c.get('db')
+        .update(emailCampaigns)
+        .set({ isActive: not(emailCampaigns.isActive) })
+        .where(eq(emailCampaigns.id, c.req.param('id')))
+        .returning();
+    if (!campaign) {
+        throw new AppError('Campaign not found', 404);
+    }
 
-        if (!campaign) {
-            throw new AppError('Campaign not found', 404);
-        }
-
-        const updatedCampaign = await prisma.emailCampaign.update({
-            where: { id: req.params.id },
-            data: {
-                isActive: !campaign.isActive,
-            },
-        });
-
-        res.json({
-            status: 'success',
-            data: { campaign: updatedCampaign },
-        });
-    })
-);
+    return c.json({ status: 'success', data: { campaign } });
+});
 
 // Get email templates for a service
-router.get(
-    '/templates/:serviceType',
-    asyncHandler(async (req: Request, res: Response) => {
-        const { serviceType } = req.params;
+router.get('/templates/:serviceType', (c) => {
+    const serviceType = c.req.param('serviceType');
+    if (!Object.hasOwn(EMAIL_TEMPLATES, serviceType)) {
+        throw new AppError('Invalid service type', 400);
+    }
 
-        if (!EMAIL_TEMPLATES[serviceType as keyof typeof EMAIL_TEMPLATES]) {
-            throw new AppError('Invalid service type', 400);
-        }
-
-        res.json({
-            status: 'success',
-            data: { templates: EMAIL_TEMPLATES[serviceType as keyof typeof EMAIL_TEMPLATES] },
-        });
-    })
-);
+    return c.json({ status: 'success', data: { templates: EMAIL_TEMPLATES[serviceType as ServiceType] } });
+});
 
 // Mark email as sent
-router.patch(
-    '/emails/:id/sent',
-    asyncHandler(async (req: Request, res: Response) => {
-        const email = await prisma.email.update({
-            where: { id: req.params.id },
-            data: {
-                status: 'SENT',
-                sentAt: new Date(),
-            },
-        });
+router.patch('/emails/:id/sent', async (c) => {
+    const [email] = await c.get('db')
+        .update(emails)
+        .set({ status: 'SENT', sentAt: new Date() })
+        .where(eq(emails.id, c.req.param('id')))
+        .returning();
+    if (!email) {
+        throw new AppError('Email not found', 404);
+    }
 
-        res.json({
-            status: 'success',
-            data: { email },
-        });
-    })
-);
+    return c.json({ status: 'success', data: { email } });
+});
 
 export default router;

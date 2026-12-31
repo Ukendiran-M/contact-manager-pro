@@ -1,0 +1,5 @@
+# Local development secrets: copy this file to .dev.vars
+# In production, set it with: npx wrangler secret put JWT_SECRET
+JWT_SECRET="local-development-only-secret"
+# Lets you create accounts locally with POST /api/auth/register
+ALLOW_REGISTRATION="true"

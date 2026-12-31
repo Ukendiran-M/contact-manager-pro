@@ -1,9 +1,12 @@
-import { Router, Request, Response } from 'express';
+import { count, desc, eq, getTableColumns } from 'drizzle-orm';
+import { Hono } from 'hono';
 import { z } from 'zod';
-import { asyncHandler, AppError } from '../middleware/errorHandler';
-import { prisma } from '../lib/prisma';
+import { companies, portfolios } from '../db/schema';
+import { readJson } from '../lib/request';
+import { AppError } from '../middleware/errorHandler';
+import type { AppEnv } from '../types';
 
-const router = Router();
+const router = new Hono<AppEnv>();
 
 // Validation schemas
 const createPortfolioSchema = z.object({
@@ -13,114 +16,77 @@ const createPortfolioSchema = z.object({
 
 const updatePortfolioSchema = createPortfolioSchema.partial();
 
-// Get all portfolios for a user
-router.get(
-    '/',
-    asyncHandler(async (req: Request, res: Response) => {
-        const { userId } = req.query;
+const selectWithCount = (db: AppEnv['Variables']['db']) =>
+    db
+        .select({ ...getTableColumns(portfolios), _count: { companies: count(companies.id) } })
+        .from(portfolios)
+        .leftJoin(companies, eq(companies.portfolioId, portfolios.id))
+        .groupBy(portfolios.id)
+        .$dynamic();
 
-        const where: any = {};
-        if (userId) {
-            where.userId = userId as string;
-        }
+// Get all portfolios, optionally for one user
+router.get('/', async (c) => {
+    const userId = c.req.query('userId');
 
-        const portfolios = await prisma.portfolio.findMany({
-            where,
-            include: {
-                _count: {
-                    select: { companies: true },
-                },
-            },
-            orderBy: { createdAt: 'desc' },
-        });
+    const rows = await selectWithCount(c.get('db'))
+        .where(userId ? eq(portfolios.userId, userId) : undefined)
+        .orderBy(desc(portfolios.createdAt));
 
-        res.json({
-            status: 'success',
-            data: { portfolios },
-        });
-    })
-);
+    return c.json({ status: 'success', data: { portfolios: rows } });
+});
 
 // Get portfolio by ID
-router.get(
-    '/:id',
-    asyncHandler(async (req: Request, res: Response) => {
-        const portfolio = await prisma.portfolio.findUnique({
-            where: { id: req.params.id },
-            include: {
-                _count: {
-                    select: { companies: true },
-                },
-            },
-        });
+router.get('/:id', async (c) => {
+    const [portfolio] = await selectWithCount(c.get('db')).where(eq(portfolios.id, c.req.param('id')));
 
-        if (!portfolio) {
-            throw new AppError('Portfolio not found', 404);
-        }
+    if (!portfolio) {
+        throw new AppError('Portfolio not found', 404);
+    }
 
-        res.json({
-            status: 'success',
-            data: { portfolio },
-        });
-    })
-);
+    return c.json({ status: 'success', data: { portfolio } });
+});
 
 // Create portfolio
-router.post(
-    '/',
-    asyncHandler(async (req: Request, res: Response) => {
-        const { name, description } = req.body;
+router.post('/', async (c) => {
+    const { name, description } = createPortfolioSchema.parse(await readJson(c));
 
-        if (!req.user) {
-            throw new AppError('Not authenticated', 401);
-        }
+    const [portfolio] = await c.get('db')
+        .insert(portfolios)
+        .values({ name, description: description || '', userId: c.get('user').userId })
+        .returning();
 
-        const portfolio = await prisma.portfolio.create({
-            data: {
-                name,
-                description: description || '',
-                userId: req.user.userId,
-            },
-        });
-
-        res.status(201).json({
-            status: 'success',
-            data: { portfolio },
-        });
-    })
-);
+    return c.json({ status: 'success', data: { portfolio } }, 201);
+});
 
 // Update portfolio
-router.put(
-    '/:id',
-    asyncHandler(async (req: Request, res: Response) => {
-        const data = updatePortfolioSchema.parse(req.body);
+router.put('/:id', async (c) => {
+    const data = updatePortfolioSchema.parse(await readJson(c));
 
-        const portfolio = await prisma.portfolio.update({
-            where: { id: req.params.id },
-            data: {
-                ...data,
-                updatedAt: new Date(),
-            },
-        });
+    const [portfolio] = await c.get('db')
+        .update(portfolios)
+        .set({ ...data, updatedAt: new Date() })
+        .where(eq(portfolios.id, c.req.param('id')))
+        .returning();
 
-        res.json({
-            status: 'success',
-            data: { portfolio },
-        });
-    })
-);
+    if (!portfolio) {
+        throw new AppError('Portfolio not found', 404);
+    }
 
-// Delete portfolio
-router.delete(
-    '/:id',
-    asyncHandler(async (req: Request, res: Response) => {
-        await prisma.portfolio.delete({
-            where: { id: req.params.id },
-        });
+    return c.json({ status: 'success', data: { portfolio } });
+});
 
-        res.status(204).send();
-    })
-);
+// Delete portfolio (its companies are removed by ON DELETE CASCADE)
+router.delete('/:id', async (c) => {
+    const [deleted] = await c.get('db')
+        .delete(portfolios)
+        .where(eq(portfolios.id, c.req.param('id')))
+        .returning({ id: portfolios.id });
+
+    if (!deleted) {
+        throw new AppError('Portfolio not found', 404);
+    }
+
+    return c.body(null, 204);
+});
 
 export default router;

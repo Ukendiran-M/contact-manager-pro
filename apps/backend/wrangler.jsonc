@@ -1,0 +1,22 @@
+{
+    "$schema": "node_modules/wrangler/config-schema.json",
+    "name": "contact-manager-api",
+    "account_id": "b56a682de58303cbc11965ea793585aa",
+    "main": "src/index.ts",
+    "compatibility_date": "2026-12-01",
+    "compatibility_flags": ["nodejs_compat"],
+    "observability": { "enabled": true },
+    "vars": {
+        "JWT_EXPIRES_IN": "7d",
+        // Comma-separated list of frontend origins allowed to call the API
+        "CORS_ORIGIN": "https://contact-manager-pro-nine.vercel.app,http://localhost:5173"
+    },
+    "d1_databases": [
+        {
+            "binding": "DB",
+            "database_name": "contact-manager",
+            "database_id": "a1a71f9a-3f33-47a6-bacc-4ea31b102186",
+            "migrations_dir": "migrations"
+        }
+    ]
+}

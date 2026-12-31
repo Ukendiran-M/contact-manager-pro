@@ -5,8 +5,8 @@ Modern full-stack CRM application for managing cold calling prospects with autom
 ## Tech Stack
 
 - **Frontend**: React 18 + TypeScript + Vite + Tailwind CSS
-- **Backend**: Node.js + Express + TypeScript + Prisma
-- **Database**: PostgreSQL
+- **Backend**: Cloudflare Workers + Hono + TypeScript + Drizzle
+- **Database**: Cloudflare D1 (SQLite)
 - **Monorepo**: Turborepo + pnpm
 
 ## Project Structure
@@ -15,7 +15,7 @@ Modern full-stack CRM application for managing cold calling prospects with autom
 contact-manager-pro/
 ├── apps/
 │   ├── frontend/     # React application
-│   └── backend/      # Express API
+│   └── backend/      # Cloudflare Worker API
 ├── packages/
 │   └── shared/       # Shared types and utilities
 └── turbo.json
@@ -25,32 +25,29 @@ contact-manager-pro/
 
 ### Prerequisites
 
-- Node.js >= 20.0.0
-- pnpm >= 8.0.0
-- PostgreSQL 16
+- Node.js >= 22.12.0
 
 ### Installation
 
 ```bash
-# Install dependencies
-pnpm install
-
-# Setup environment variables
-cp apps/backend/.env.example apps/backend/.env
-
-# Run database migrations
+# Backend: creates a local D1 database and serves http://localhost:3000
 cd apps/backend
-pnpm prisma migrate dev
+npm install --workspaces=false
+cp .dev.vars.example .dev.vars
+npm run dev
 
-# Start development servers
-pnpm dev
+# Frontend, in a second terminal
+cd apps/frontend
+npm install --workspaces=false
+npm run dev
 ```
+
+See [DEVELOPMENT.md](DEVELOPMENT.md) for database changes and deployment.
 
 ### Development
 
 - Frontend: http://localhost:5173
 - Backend API: http://localhost:3000
-- API Docs: http://localhost:3000/api-docs
 
 ## Features
 
