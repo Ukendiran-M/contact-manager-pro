@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Navigate, useNavigate } from 'react-router-dom';
 import { useAuthStore } from '../stores/authStore';
 import { useToastStore } from '../stores/toastStore';
 
@@ -8,6 +8,8 @@ export function Login() {
     const [password, setPassword] = useState('');
     const [error, setError] = useState('');
     const [loading, setLoading] = useState(false);
+    const [showHelp, setShowHelp] = useState(false);
+    const isAuthenticated = useAuthStore((state) => state.isAuthenticated);
 
     const login = useAuthStore((state) => state.login);
     const addToast = useToastStore((state) => state.addToast);
@@ -22,14 +24,16 @@ export function Login() {
             await login(email, password);
             addToast('Welcome back! 👋', 'success');
             navigate('/dashboard');
-        } catch (err: any) {
-            const errorMessage = err.message || 'Login failed';
-            setError(errorMessage);
-            addToast(errorMessage, 'error');
+        } catch (err) {
+            setError((err as Error).message || 'Login failed');
         } finally {
             setLoading(false);
         }
     };
+
+    if (isAuthenticated) {
+        return <Navigate to="/dashboard" replace />;
+    }
 
     return (
         <div className="min-h-screen flex w-full">
@@ -62,10 +66,15 @@ export function Login() {
                                     <label className="text-sm font-medium leading-none peer-disabled:cursor-not-allowed peer-disabled:opacity-70" htmlFor="password">
                                         Password
                                     </label>
-                                    <a href="#" className="text-sm font-medium text-primary hover:underline" onClick={(e) => e.preventDefault()}>
+                                    <button type="button" className="text-sm font-medium text-primary hover:underline" onClick={() => setShowHelp(!showHelp)}>
                                         Forgot password?
-                                    </a>
+                                    </button>
                                 </div>
+                                {showHelp && (
+                                    <p className="text-sm text-muted-foreground bg-secondary rounded-lg p-3">
+                                        Ask the person who manages Contact Manager to set a new password for you.
+                                    </p>
+                                )}
                                 <input
                                     id="password"
                                     type="password"

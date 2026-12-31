@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { createPortal } from 'react-dom';
-import api from '../lib/api';
+import api, { errorMessage } from '../lib/api';
 import { useToastStore } from '../stores/toastStore';
 
 interface AddPortfolioModalProps {
@@ -28,8 +28,8 @@ export function AddPortfolioModal({ isOpen, onClose, onSuccess }: AddPortfolioMo
             onSuccess();
             onClose();
             setFormData({ name: '', description: '' });
-        } catch (error: any) {
-            addToast(error.response?.data?.message || 'Failed to create portfolio', 'error');
+        } catch (error) {
+            addToast(errorMessage(error, 'Failed to create portfolio'), 'error');
         } finally {
             setLoading(false);
         }

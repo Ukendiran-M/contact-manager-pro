@@ -10,7 +10,9 @@
         "db:generate": "drizzle-kit generate",
         "db:migrate:local": "wrangler d1 migrations apply DB --local",
         "db:migrate:remote": "wrangler d1 migrations apply DB --remote",
-        "db:export-supabase": "node --env-file=.env scripts/export-supabase.mjs"
+        "db:export-supabase": "node --env-file=.env scripts/export-supabase.mjs",
+        "login:add": "node scripts/manage-logins.mjs add",
+        "login:reset": "node scripts/manage-logins.mjs reset"
     },
     "dependencies": {
         "bcryptjs": "^3.0.3",

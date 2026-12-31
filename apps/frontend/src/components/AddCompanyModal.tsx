@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { createPortal } from 'react-dom';
-import api from '../lib/api';
+import api, { errorMessage } from '../lib/api';
+import { COMPANY_STATUSES } from '../lib/companies';
 import { useToastStore } from '../stores/toastStore';
 
 interface AddCompanyModalProps {
@@ -19,7 +20,7 @@ export function AddCompanyModal({ isOpen, onClose, portfolioId, onSuccess }: Add
         city: '',
         websiteUrl: '',
         notes: '',
-        status: 'NEW' as 'NEW' | 'HOT_LEAD' | 'FOLLOW_UP' | 'COLD',
+        status: 'NEW',
     });
     const [loading, setLoading] = useState(false);
     const addToast = useToastStore((state) => state.addToast);
@@ -47,8 +48,8 @@ export function AddCompanyModal({ isOpen, onClose, portfolioId, onSuccess }: Add
                 notes: '',
                 status: 'NEW',
             });
-        } catch (error: any) {
-            addToast(error.response?.data?.message || 'Failed to add company', 'error');
+        } catch (error) {
+            addToast(errorMessage(error, 'Failed to add company'), 'error');
         } finally {
             setLoading(false);
         }
@@ -58,7 +59,7 @@ export function AddCompanyModal({ isOpen, onClose, portfolioId, onSuccess }: Add
 
     const modalContent = (
         <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/60 backdrop-blur-sm animate-in fade-in duration-200 p-4">
-            <div className="w-full max-w-2xl bg-card border border-border rounded-3xl shadow-2xl animate-in zoom-in-95 duration-200 overflow-hidden">
+            <div className="w-full max-w-2xl bg-card border border-border rounded-3xl shadow-2xl animate-in zoom-in-95 duration-200 overflow-hidden flex flex-col max-h-[90vh]">
                 {/* Header */}
                 <div className="px-8 py-6 border-b border-border flex items-center justify-between bg-card">
                     <div>
@@ -74,9 +75,9 @@ export function AddCompanyModal({ isOpen, onClose, portfolioId, onSuccess }: Add
                 </div>
 
                 {/* Form */}
-                <form onSubmit={handleSubmit} className="p-8 space-y-6">
-                    <div className="grid grid-cols-2 gap-6">
-                        <div className="col-span-2">
+                <form onSubmit={handleSubmit} className="p-6 sm:p-8 space-y-6 overflow-y-auto">
+                    <div className="grid sm:grid-cols-2 gap-6">
+                        <div className="sm:col-span-2">
                             <label className="block text-sm font-medium mb-2">Company Name *</label>
                             <input
                                 type="text"
@@ -104,13 +105,12 @@ export function AddCompanyModal({ isOpen, onClose, portfolioId, onSuccess }: Add
                             <label className="block text-sm font-medium mb-2">Status</label>
                             <select
                                 value={formData.status}
-                                onChange={(e) => setFormData({ ...formData, status: e.target.value as any })}
+                                onChange={(e) => setFormData({ ...formData, status: e.target.value })}
                                 className="w-full px-4 py-2.5 rounded-xl border border-border bg-background focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none transition-all"
                             >
-                                <option value="NEW">New</option>
-                                <option value="HOT_LEAD">Hot Lead</option>
-                                <option value="FOLLOW_UP">Follow Up</option>
-                                <option value="COLD">Cold</option>
+                                {COMPANY_STATUSES.map((status) => (
+                                    <option key={status.id} value={status.id}>{status.label}</option>
+                                ))}
                             </select>
                         </div>
 
@@ -127,10 +127,9 @@ export function AddCompanyModal({ isOpen, onClose, portfolioId, onSuccess }: Add
                         </div>
 
                         <div>
-                            <label className="block text-sm font-medium mb-2">Email *</label>
+                            <label className="block text-sm font-medium mb-2">Email</label>
                             <input
                                 type="email"
-                                required
                                 value={formData.primaryEmail}
                                 onChange={(e) => setFormData({ ...formData, primaryEmail: e.target.value })}
                                 className="w-full px-4 py-2.5 rounded-xl border border-border bg-background focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none transition-all"
@@ -152,7 +151,8 @@ export function AddCompanyModal({ isOpen, onClose, portfolioId, onSuccess }: Add
                         <div>
                             <label className="block text-sm font-medium mb-2">Website URL</label>
                             <input
-                                type="url"
+                                type="text"
+                                inputMode="url"
                                 value={formData.websiteUrl}
                                 onChange={(e) => setFormData({ ...formData, websiteUrl: e.target.value })}
                                 className="w-full px-4 py-2.5 rounded-xl border border-border bg-background focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none transition-all"
@@ -160,7 +160,7 @@ export function AddCompanyModal({ isOpen, onClose, portfolioId, onSuccess }: Add
                             />
                         </div>
 
-                        <div className="col-span-2">
+                        <div className="sm:col-span-2">
                             <label className="block text-sm font-medium mb-2">Notes</label>
                             <textarea
                                 value={formData.notes}

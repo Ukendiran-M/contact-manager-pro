@@ -35,6 +35,17 @@ npx wrangler d1 execute DB --remote --command "SELECT count(*) FROM Company"
 npx wrangler d1 export DB --remote --output backup.sql
 ```
 
+## Logins
+
+Sign-up is closed, because every user can see and edit all companies. Both commands
+ask for the details and change the production database; add `-- --local` for the
+local one.
+
+```bash
+npm run login:add                        # add a login
+npm run login:reset                      # set a new password for a login
+```
+
 ## Deployment
 
 The API runs at https://contact-manager-api.contact-manager-backend.workers.dev.

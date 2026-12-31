@@ -1,8 +1,9 @@
-import { asc, eq } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { z } from 'zod';
 import { COMPANY_STATUSES, companies as companiesTable, portfolios, serviceStatuses } from '../db/schema';
 import { readJson } from '../lib/request';
+import { AppError, describeIssues } from '../middleware/errorHandler';
 import type { AppEnv } from '../types';
 
 const router = new Hono<AppEnv>();
@@ -12,37 +13,39 @@ Acme Corporation,Technology,(555) 123-4567,contact@acme.com,NEW,New York,John Do
 Global Healthcare Inc,Healthcare,(555) 234-5678,info@globalhc.com,HOT_LEAD,Boston,Jane Smith,4.8,50,Excellent,Yes,https://globalhc.com,95,2026-06-12,2026-06-05,Interested in SEO package,Yes,Yes,No,Yes,No
 Manufacturing Co,Manufacturing,(555) 345-6789,sales@mfgco.com,FOLLOW_UP,Chicago,Mike Johnson,3.9,20,Poor,Yes,https://mfgco.com,40,2026-06-15,2026-05-20,Needs website development,No,No,No,No,No`;
 
-// Validation schema for bulk import
+// Rows are checked one by one, so that a bad row does not reject the whole file
 const bulkImportSchema = z.object({
     portfolioId: z.string(),
-    companies: z.array(z.object({
-        name: z.string().min(1, 'Company name is required'),
-        industry: z.string().min(1, 'Industry is required'),
-        primaryPhone: z.string().optional().default(''),
-        primaryEmail: z.string().email('Invalid email format').optional().nullable().or(z.literal('')),
-        status: z.enum(COMPANY_STATUSES).optional(),
-        notes: z.string().optional(),
-        city: z.string().nullable().optional(),
-        websiteUrl: z.string().nullable().optional(),
-        googleRating: z.number().nullable().optional(),
-        reviewCount: z.number().nullable().optional(),
-        websiteQuality: z.string().nullable().optional(),
-        socialMediaWeak: z.boolean().nullable().optional(),
-        decisionMaker: z.string().nullable().optional(),
-        leadScore: z.number().nullable().optional(),
-        nextFollowUpDate: z.string().nullable().optional(),
-        lastContactDate: z.string().nullable().optional(),
-        serviceStatus: z.object({
-            hasWebsite: z.boolean().optional(),
-            hasSEO: z.boolean().optional(),
-            hasSocialAds: z.boolean().optional(),
-            hasOrganicSocial: z.boolean().optional(),
-            hasAutomations: z.boolean().optional(),
-        }).optional(),
-    })),
+    companies: z.array(z.unknown()),
 });
 
-type ImportRow = z.infer<typeof bulkImportSchema>['companies'][number];
+const rowSchema = z.object({
+    name: z.string().min(1, 'Company name is required'),
+    industry: z.string().min(1, 'Industry is required'),
+    primaryPhone: z.string().optional().default(''),
+    primaryEmail: z.string().email('Invalid email format').optional().nullable().or(z.literal('')),
+    status: z.enum(COMPANY_STATUSES).optional(),
+    notes: z.string().optional(),
+    city: z.string().nullable().optional(),
+    websiteUrl: z.string().nullable().optional(),
+    googleRating: z.number().nullable().optional(),
+    reviewCount: z.number().nullable().optional(),
+    websiteQuality: z.string().nullable().optional(),
+    socialMediaWeak: z.boolean().nullable().optional(),
+    decisionMaker: z.string().nullable().optional(),
+    leadScore: z.number().int().min(0).max(100).nullable().optional(),
+    nextFollowUpDate: z.string().nullable().optional(),
+    lastContactDate: z.string().nullable().optional(),
+    serviceStatus: z.object({
+        hasWebsite: z.boolean().optional(),
+        hasSEO: z.boolean().optional(),
+        hasSocialAds: z.boolean().optional(),
+        hasOrganicSocial: z.boolean().optional(),
+        hasAutomations: z.boolean().optional(),
+    }).optional(),
+});
+
+type ImportRow = z.infer<typeof rowSchema>;
 
 const toTimestamp = (value: string | null | undefined, field: string): number | null => {
     if (!value) return null;
@@ -112,38 +115,27 @@ const insertRows = (d1: D1Database, table: string, rows: Record<string, unknown>
     return statements;
 };
 
-/** The requested portfolio, or the user's oldest one (created if needed) when it does not exist. */
-const resolvePortfolioId = async (db: AppEnv['Variables']['db'], portfolioId: string, userId: string) => {
-    const [requested] = await db.select({ id: portfolios.id }).from(portfolios).where(eq(portfolios.id, portfolioId));
-    if (requested) return requested.id;
-
-    const [fallback] = await db
-        .select({ id: portfolios.id })
-        .from(portfolios)
-        .where(eq(portfolios.userId, userId))
-        .orderBy(asc(portfolios.createdAt))
-        .limit(1);
-    if (fallback) return fallback.id;
-
-    const [created] = await db
-        .insert(portfolios)
-        .values({ name: 'Default Portfolio', description: 'Created automatically for imports', userId })
-        .returning({ id: portfolios.id });
-    return created.id;
-};
-
 // Bulk import companies
 router.post('/bulk-import', async (c) => {
     const { portfolioId, companies } = bulkImportSchema.parse(await readJson(c));
-    const validPortfolioId = await resolvePortfolioId(c.get('db'), portfolioId, c.get('user').userId);
+
+    const [portfolio] = await c.get('db').select({ id: portfolios.id }).from(portfolios).where(eq(portfolios.id, portfolioId));
+    if (!portfolio) {
+        throw new AppError('Portfolio not found', 404);
+    }
 
     const now = Date.now();
     const valid: { row: number; records: ReturnType<typeof toRecords> }[] = [];
-    const errors: { row: number; error: string; data: ImportRow }[] = [];
+    const errors: { row: number; error: string; data: unknown }[] = [];
 
     companies.forEach((company, index) => {
+        const parsed = rowSchema.safeParse(company);
+        if (!parsed.success) {
+            errors.push({ row: index + 1, error: describeIssues(parsed.error.issues), data: company });
+            return;
+        }
         try {
-            valid.push({ row: index + 1, records: toRecords(company, validPortfolioId, now) });
+            valid.push({ row: index + 1, records: toRecords(parsed.data, portfolio.id, now) });
         } catch (error) {
             errors.push({ row: index + 1, error: (error as Error).message, data: company });
         }

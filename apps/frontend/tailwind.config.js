@@ -1,5 +1,7 @@
 /** @type {import('tailwindcss').Config} */
 export default {
+    // The app only has a light theme. Without this, dark: styles would follow the computer's setting.
+    darkMode: 'class',
     content: [
         "./index.html",
         "./src/**/*.{js,ts,jsx,tsx}",

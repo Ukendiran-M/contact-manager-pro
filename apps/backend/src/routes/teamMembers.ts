@@ -10,8 +10,8 @@ import type { AppEnv } from '../types';
 const router = new Hono<AppEnv>();
 
 const teamMemberSchema = z.object({
-    name: z.string().min(1),
-    role: z.string().min(1),
+    name: z.string().trim().min(1, 'Required'),
+    role: z.string().trim().min(1, 'Required'),
     // The form sends an empty string when the email is left blank
     email: z.literal('').transform(() => null).or(z.string().email()).optional().nullable(),
     phone: z.string().optional().nullable(),

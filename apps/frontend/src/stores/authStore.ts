@@ -30,11 +30,13 @@ export const useAuthStore = create<AuthState>()(
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ email, password }),
+                }).catch(() => {
+                    throw new Error('Could not reach the server. Check your connection and try again.');
                 });
 
                 if (!response.ok) {
-                    const error = await response.json();
-                    throw new Error(error.message || 'Login failed');
+                    const error = await response.json().catch(() => null);
+                    throw new Error(error?.message || 'Login failed');
                 }
 
                 const { data } = await response.json();

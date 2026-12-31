@@ -85,8 +85,32 @@ export function Layout() {
             </div>
 
             {/* Main Content Area */}
-            <div className="flex-1 md:pl-72 transition-all duration-300">
-                <main className="max-w-7xl mx-auto p-8 animate-fade-in">
+            <div className="flex-1 min-w-0 md:pl-72 transition-all duration-300">
+                {/* The sidebar is hidden on small screens */}
+                <header className="md:hidden sticky top-0 z-20 bg-card border-b border-border px-4 pt-3 pb-2">
+                    <div className="flex items-center justify-between gap-3">
+                        <span className="font-bold tracking-tight">Contact Manager</span>
+                        <button onClick={handleLogout} className="text-sm font-medium px-3 py-1.5 rounded-lg border border-border">
+                            Sign out
+                        </button>
+                    </div>
+                    <nav className="flex gap-1 mt-2">
+                        {navigation.map((item) => (
+                            <Link
+                                key={item.name}
+                                to={item.href}
+                                className={cn(
+                                    "flex-1 text-center px-2 py-2 text-sm font-medium rounded-lg",
+                                    location.pathname.startsWith(item.href) ? "bg-primary text-primary-foreground" : "text-muted-foreground"
+                                )}
+                            >
+                                {item.name}
+                            </Link>
+                        ))}
+                    </nav>
+                </header>
+
+                <main className="max-w-7xl mx-auto p-4 md:p-8 animate-fade-in">
                     <Outlet />
                 </main>
             </div>

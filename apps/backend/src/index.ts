@@ -3,6 +3,7 @@ import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { authMiddleware } from './middleware/auth';
 import { errorHandler } from './middleware/errorHandler';
+import activityRoutes from './routes/activities';
 import analyticsRoutes from './routes/analytics';
 import authRoutes from './routes/auth';
 import campaignRoutes from './routes/campaigns';
@@ -67,6 +68,7 @@ for (const path of ['companies', 'campaigns', 'analytics', 'import', 'portfolios
     app.use(`/api/${path}/*`, authMiddleware);
 }
 app.route('/api/companies/:companyId/team-members', teamMembersRoutes);
+app.route('/api/companies/:companyId/activities', activityRoutes);
 app.route('/api/companies', companyRoutes);
 app.route('/api/campaigns', campaignRoutes);
 app.route('/api/analytics', analyticsRoutes);

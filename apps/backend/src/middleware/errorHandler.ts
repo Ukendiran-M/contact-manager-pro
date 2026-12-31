@@ -16,13 +16,24 @@ export const isConstraintError = (err: unknown, constraint: 'UNIQUE' | 'FOREIGN 
     return false;
 };
 
+/** Turns validation issues into a message for the user, e.g. "Primary email: Invalid email address". */
+export const describeIssues = (issues: ZodError['issues']): string => {
+    const messages = issues.map(({ path, message }) => {
+        const field = path.filter((part) => typeof part === 'string').at(-1);
+        if (!field) return message;
+        const words = field.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase();
+        return `${words[0].toUpperCase()}${words.slice(1)}: ${message}`;
+    });
+    return [...new Set(messages)].slice(0, 3).join('. ') || 'Validation failed';
+};
+
 export const errorHandler: ErrorHandler = (err, c) => {
     if (err instanceof AppError) {
         return c.json({ status: 'error', message: err.message }, err.statusCode);
     }
 
     if (err instanceof ZodError) {
-        return c.json({ status: 'error', message: 'Validation failed', errors: err.issues }, 400);
+        return c.json({ status: 'error', message: describeIssues(err.issues), errors: err.issues }, 400);
     }
 
     if (isConstraintError(err, 'FOREIGN KEY')) {

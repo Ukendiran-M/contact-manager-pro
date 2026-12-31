@@ -15,6 +15,13 @@
       "when": 1798740446354,
       "tag": "0001_company_closed_status",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1798742782873,
+      "tag": "0002_activity_log",
+      "breakpoints": true
     }
   ]
 }

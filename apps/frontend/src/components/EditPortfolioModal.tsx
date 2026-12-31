@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
-import api from '../lib/api';
+import api, { errorMessage } from '../lib/api';
 import { useToastStore } from '../stores/toastStore';
 
 interface EditPortfolioModalProps {
@@ -43,8 +43,8 @@ export function EditPortfolioModal({ isOpen, onClose, portfolio, onSuccess }: Ed
             addToast('Portfolio updated successfully!', 'success');
             onSuccess();
             onClose();
-        } catch (error: any) {
-            addToast(error.response?.data?.message || 'Failed to update portfolio', 'error');
+        } catch (error) {
+            addToast(errorMessage(error, 'Failed to update portfolio'), 'error');
         } finally {
             setLoading(false);
         }

@@ -1,15 +1,19 @@
 import { useState, useEffect } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
-import api from '../lib/api';
+import { Link, useParams, useNavigate } from 'react-router-dom';
+import { ActivityCard, type Activity } from '../components/ActivityCard';
+import { ConfirmationDialog } from '../components/ConfirmationDialog';
+import api, { errorMessage } from '../lib/api';
+import type { ServiceStatus } from '../lib/companies';
 import { useToastStore } from '../stores/toastStore';
-import { toDateTimeLocal } from '../lib/utils';
+import { fromDateTimeLocal, toDateTimeLocal, toExternalUrl, toNumber } from '../lib/utils';
 
 interface Company {
     id: string;
     name: string;
     industry: string;
+    portfolioId: string;
     primaryPhone: string;
-    primaryEmail: string;
+    primaryEmail: string | null;
     city: string | null;
     websiteUrl: string | null;
     googleRating: number | null;
@@ -18,16 +22,16 @@ interface Company {
     socialMediaWeak: boolean | null;
     decisionMaker: string | null;
     nextFollowUpDate: string | null;
+    lastContactDate: string | null;
     leadScore: number | null;
-    notes?: string;
+    notes: string | null;
     status: string;
-    serviceStatus: {
-        hasWebsite: boolean;
-        hasSEO: boolean;
-        hasSocialAds: boolean;
-        hasOrganicSocial: boolean;
-        hasAutomations: boolean;
-    };
+    serviceStatus: ServiceStatus | null;
+}
+
+interface CampaignLink {
+    id: string;
+    serviceType: string;
 }
 
 interface TeamMember {
@@ -39,14 +43,23 @@ interface TeamMember {
     phone: string | null;
 }
 
-const serviceConfig = [
-    { key: 'hasWebsite', label: 'Website', icon: '🌐', description: 'Core digital presence' },
-    { key: 'hasSEO', label: 'SEO', icon: '🔍', description: 'Search engine visibility' },
-    { key: 'hasSocialAds', label: 'Social Ads', icon: '📢', description: 'Paid social campaigns' },
-    { key: 'hasOrganicSocial', label: 'Organic Social', icon: '💬', description: 'Community engagement' },
-    { key: 'hasAutomations', label: 'Automations', icon: '⚡', description: 'Efficiency workflows' },
+const serviceConfig: { key: keyof ServiceStatus; campaign: string; label: string; icon: string; description: string }[] = [
+    { key: 'hasWebsite', campaign: 'WEBSITE', label: 'Website', icon: '🌐', description: 'Core digital presence' },
+    { key: 'hasSEO', campaign: 'SEO', label: 'SEO', icon: '🔍', description: 'Search engine visibility' },
+    { key: 'hasSocialAds', campaign: 'SOCIAL_ADS', label: 'Social Ads', icon: '📢', description: 'Paid social campaigns' },
+    { key: 'hasOrganicSocial', campaign: 'ORGANIC_SOCIAL', label: 'Organic Social', icon: '💬', description: 'Community engagement' },
+    { key: 'hasAutomations', campaign: 'AUTOMATIONS', label: 'Automations', icon: '⚡', description: 'Efficiency workflows' },
 ];
 
+const NO_SERVICES: ServiceStatus = {
+    hasWebsite: false,
+    hasSEO: false,
+    hasSocialAds: false,
+    hasOrganicSocial: false,
+    hasAutomations: false,
+};
+
+// COLD is not a step on the way to becoming a client, so it is shown separately
 const statusSteps = [
     { id: 'NEW', label: 'New Lead' },
     { id: 'FOLLOW_UP', label: 'Follow Up' },
@@ -60,7 +73,11 @@ export function CompanyDetail() {
     const addToast = useToastStore((state) => state.addToast);
     const [company, setCompany] = useState<Company | null>(null);
     const [teamMembers, setTeamMembers] = useState<TeamMember[]>([]);
+    const [activities, setActivities] = useState<Activity[]>([]);
+    const [campaigns, setCampaigns] = useState<CampaignLink[]>([]);
     const [loading, setLoading] = useState(true);
+    const [loadError, setLoadError] = useState('');
+    const [startingCampaign, setStartingCampaign] = useState(false);
     const [editing, setEditing] = useState(false);
     const [saving, setSaving] = useState(false);
     const [formData, setFormData] = useState<Partial<Company>>({});
@@ -69,10 +86,14 @@ export function CompanyDetail() {
     const [selectedMember, setSelectedMember] = useState<TeamMember | null>(null);
     const [isAddingMember, setIsAddingMember] = useState(false);
     const [memberFormData, setMemberFormData] = useState<Partial<TeamMember>>({});
+    const [savingMember, setSavingMember] = useState(false);
+    const [deletingMember, setDeletingMember] = useState<TeamMember | null>(null);
 
     useEffect(() => {
         fetchCompany();
         fetchTeamMembers();
+        fetchActivities();
+        fetchCampaigns();
     }, [companyId]);
 
     const fetchCompany = async () => {
@@ -81,9 +102,9 @@ export function CompanyDetail() {
             const data = response.data.data.company;
             setCompany(data);
             setFormData(data);
+            setLoadError('');
         } catch (error) {
-            console.error('Failed to fetch company:', error);
-            addToast('Failed to load company details', 'error');
+            setLoadError(errorMessage(error, 'Failed to load company details'));
         } finally {
             setLoading(false);
         }
@@ -110,21 +131,47 @@ export function CompanyDetail() {
             setEditing(false);
             addToast('Company updated successfully!', 'success');
         } catch (error) {
-            console.error('Failed to update company:', error);
-            addToast('Failed to update company', 'error');
+            addToast(errorMessage(error, 'Failed to update company'), 'error');
         } finally {
             setSaving(false);
         }
     };
 
-    const toggleService = (service: keyof Company['serviceStatus']) => {
-        setFormData({
-            ...formData,
-            serviceStatus: {
-                ...formData.serviceStatus!,
-                [service]: !formData.serviceStatus![service],
-            },
-        });
+    const toggleService = (service: keyof ServiceStatus) => {
+        const services = formData.serviceStatus ?? NO_SERVICES;
+        setFormData({ ...formData, serviceStatus: { ...services, [service]: !services[service] } });
+    };
+
+    const fetchActivities = async () => {
+        try {
+            const response = await api.get(`/api/companies/${companyId}/activities`);
+            setActivities(response.data.data.activities);
+        } catch (error) {
+            console.error('Failed to fetch calls and appointments:', error);
+        }
+    };
+
+    const fetchCampaigns = async () => {
+        try {
+            const response = await api.get('/api/campaigns', { params: { companyId } });
+            setCampaigns(response.data.data.campaigns);
+        } catch (error) {
+            console.error('Failed to fetch campaigns:', error);
+        }
+    };
+
+    const startCampaign = async (serviceType: string) => {
+        if (startingCampaign) return;
+        setStartingCampaign(true);
+        try {
+            const response = await api.post('/api/campaigns', { companyId, serviceType });
+            navigate(`/campaigns/${companyId}`, { state: { campaignId: response.data.data.campaign.id } });
+        } catch (error) {
+            addToast(errorMessage(error, 'Failed to start the campaign'), 'error');
+            fetchCampaigns();
+        } finally {
+            setStartingCampaign(false);
+        }
     };
 
     const fetchTeamMembers = async () => {
@@ -136,7 +183,10 @@ export function CompanyDetail() {
         }
     };
 
-    const handleSaveMember = async () => {
+    const handleSaveMember = async (e: React.FormEvent) => {
+        e.preventDefault();
+        if (savingMember) return;
+        setSavingMember(true);
         try {
             if (selectedMember) {
                 await api.put(`/api/companies/${companyId}/team-members/${selectedMember.id}`, memberFormData);
@@ -150,13 +200,13 @@ export function CompanyDetail() {
             setSelectedMember(null);
             setMemberFormData({});
         } catch (error) {
-            console.error('Failed to save contact:', error);
-            addToast('Failed to save contact', 'error');
+            addToast(errorMessage(error, 'Failed to save contact'), 'error');
+        } finally {
+            setSavingMember(false);
         }
     };
 
     const handleDeleteMember = async (memberId: string) => {
-        if (!confirm('Are you sure you want to remove this contact?')) return;
         try {
             await api.delete(`/api/companies/${companyId}/team-members/${memberId}`);
             addToast('Contact removed', 'success');
@@ -165,10 +215,18 @@ export function CompanyDetail() {
             }
             fetchTeamMembers();
         } catch (error) {
-            console.error('Failed to remove contact:', error);
-            addToast('Failed to remove contact', 'error');
+            addToast(errorMessage(error, 'Failed to remove contact'), 'error');
         }
     };
+
+    if (loadError && !company) {
+        return (
+            <div role="alert" className="text-center py-20">
+                <p className="text-muted-foreground mb-4">{loadError}</p>
+                <Link to="/portfolios" className="text-primary font-medium hover:underline">Back to portfolios</Link>
+            </div>
+        );
+    }
 
     if (loading || !company) {
         return (
@@ -180,16 +238,26 @@ export function CompanyDetail() {
 
     // Calculate Service Score
     const activeServicesCount = serviceConfig.filter(
-        s => formData.serviceStatus?.[s.key as keyof Company['serviceStatus']]
+        s => formData.serviceStatus?.[s.key]
     ).length;
     const serviceScore = Math.round((activeServicesCount / serviceConfig.length) * 100);
+
+    const currentStatus = editing ? formData.status : company.status;
+    const currentStep = statusSteps.findIndex(s => s.id === currentStatus);
+    const isCold = currentStatus === 'COLD';
+
+    const websiteLink = toExternalUrl(company.websiteUrl);
+    const lastContact = [company.lastContactDate, activities[0]?.createdAt]
+        .filter((date): date is string => Boolean(date))
+        .sort()
+        .at(-1);
 
     return (
         <div className="max-w-7xl mx-auto space-y-8 animate-fade-in pb-20">
             {/* Top Navigation */}
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-3">
                 <button
-                    onClick={() => navigate(-1)}
+                    onClick={() => navigate(`/portfolios/${company.portfolioId}/companies`)}
                     className="group flex items-center gap-2 text-sm font-medium text-muted-foreground hover:text-foreground transition-colors"
                 >
                     <div className="h-8 w-8 rounded-full bg-background border border-border flex items-center justify-center group-hover:border-primary/50 transition-colors">
@@ -238,10 +306,32 @@ export function CompanyDetail() {
                     </div>
 
                     <div className="relative z-10">
-                        <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-primary/10 text-primary text-xs font-semibold uppercase tracking-wider mb-6">
-                            {company.industry}
+                        <div className="flex flex-wrap items-center gap-2 mb-6">
+                            {!editing && (
+                                <div className="inline-flex items-center px-3 py-1 rounded-full bg-primary/10 text-primary text-xs font-semibold uppercase tracking-wider">
+                                    {company.industry}
+                                </div>
+                            )}
+                            {isCold && !editing && (
+                                <div className="inline-flex items-center px-3 py-1 rounded-full bg-sky-100 text-sky-800 text-xs font-semibold uppercase tracking-wider">
+                                    ❄️ Cold
+                                </div>
+                            )}
                         </div>
-                        <h1 className="text-5xl font-bold tracking-tight text-foreground mb-4">{company.name}</h1>
+                        {editing ? (
+                            <div className="grid sm:grid-cols-2 gap-4 mb-4">
+                                <div>
+                                    <label htmlFor="company-name" className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-1 block">Company Name</label>
+                                    <input id="company-name" type="text" value={formData.name || ''} onChange={(e) => setFormData({ ...formData, name: e.target.value })} className="w-full bg-secondary/50 border border-transparent focus:border-primary focus:bg-background rounded-xl px-4 py-2 transition-all outline-none font-medium" />
+                                </div>
+                                <div>
+                                    <label htmlFor="company-niche" className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-1 block">Niche</label>
+                                    <input id="company-niche" type="text" value={formData.industry || ''} onChange={(e) => setFormData({ ...formData, industry: e.target.value })} className="w-full bg-secondary/50 border border-transparent focus:border-primary focus:bg-background rounded-xl px-4 py-2 transition-all outline-none font-medium" />
+                                </div>
+                            </div>
+                        ) : (
+                            <h1 className="text-3xl sm:text-5xl font-bold tracking-tight text-foreground mb-4 break-words">{company.name}</h1>
+                        )}
 
                         {/* Funnel Stepper */}
                         <div className="mt-12">
@@ -251,15 +341,13 @@ export function CompanyDetail() {
                                 <div
                                     className="absolute top-1/2 left-0 h-1 bg-primary -z-0 rounded-full transition-all duration-500"
                                     style={{
-                                        width: `${(statusSteps.findIndex(s => s.id === (editing ? formData.status : company.status)) / (statusSteps.length - 1)) * 100}%`
+                                        width: `${(Math.max(currentStep, 0) / (statusSteps.length - 1)) * 100}%`
                                     }}
                                 />
 
                                 {statusSteps.map((step, idx) => {
-                                    const currentStatus = editing ? formData.status : company.status;
-                                    const currentIdx = statusSteps.findIndex(s => s.id === currentStatus);
-                                    const isActive = idx <= currentIdx;
-                                    const isCurrent = idx === currentIdx;
+                                    const isActive = idx <= currentStep;
+                                    const isCurrent = idx === currentStep;
 
                                     return (
                                         <button
@@ -282,6 +370,18 @@ export function CompanyDetail() {
                                     );
                                 })}
                             </div>
+                            {editing && (
+                                <button
+                                    onClick={() => setFormData({ ...formData, status: isCold ? 'NEW' : 'COLD' })}
+                                    aria-pressed={isCold}
+                                    className={`mt-6 px-4 py-2 rounded-xl text-sm font-medium border transition-colors ${isCold
+                                        ? 'bg-sky-100 text-sky-800 border-sky-300'
+                                        : 'bg-background text-muted-foreground border-border hover:text-foreground'
+                                        }`}
+                                >
+                                    {isCold ? '❄️ Cold (pick a stage above to change)' : '❄️ Mark as cold'}
+                                </button>
+                            )}
                         </div>
                     </div>
                 </div>
@@ -358,21 +458,23 @@ export function CompanyDetail() {
                             <div className="group">
                                 <label className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-1 block">Website</label>
                                 {editing ? (
-                                    <input type="url" value={formData.websiteUrl || ''} onChange={(e) => setFormData({ ...formData, websiteUrl: e.target.value })} className="w-full bg-secondary/50 border border-transparent focus:border-primary focus:bg-background rounded-xl px-4 py-2 transition-all outline-none font-medium" />
+                                    <input type="text" inputMode="url" value={formData.websiteUrl || ''} onChange={(e) => setFormData({ ...formData, websiteUrl: e.target.value })} className="w-full bg-secondary/50 border border-transparent focus:border-primary focus:bg-background rounded-xl px-4 py-2 transition-all outline-none font-medium" />
                                 ) : (
-                                    <div className="font-medium truncate">{company.websiteUrl ? <a href={company.websiteUrl} target="_blank" rel="noreferrer" className="text-primary hover:underline">{company.websiteUrl}</a> : '-'}</div>
+                                    <div className="font-medium truncate">{websiteLink ? <a href={websiteLink} target="_blank" rel="noreferrer" className="text-primary hover:underline">{company.websiteUrl}</a> : company.websiteUrl || '-'}</div>
                                 )}
                             </div>
 
                             <div className="group">
                                 <label className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-1 block">Decision Maker</label>
                                 {editing ? (
-                                    <select value={formData.decisionMaker || ''} onChange={(e) => setFormData({ ...formData, decisionMaker: e.target.value })} className="w-full bg-secondary/50 border border-transparent focus:border-primary focus:bg-background rounded-xl px-4 py-2 transition-all outline-none font-medium">
-                                        <option value="">Select...</option>
-                                        <option value="Owner">Owner</option>
-                                        <option value="Manager">Manager</option>
-                                        <option value="Unknown">Unknown</option>
-                                    </select>
+                                    <>
+                                        <input type="text" list="decision-makers" value={formData.decisionMaker || ''} onChange={(e) => setFormData({ ...formData, decisionMaker: e.target.value })} className="w-full bg-secondary/50 border border-transparent focus:border-primary focus:bg-background rounded-xl px-4 py-2 transition-all outline-none font-medium" />
+                                        <datalist id="decision-makers">
+                                            <option value="Owner" />
+                                            <option value="Manager" />
+                                            <option value="Unknown" />
+                                        </datalist>
+                                    </>
                                 ) : (
                                     <div className="font-medium">{company.decisionMaker || '-'}</div>
                                 )}
@@ -381,10 +483,15 @@ export function CompanyDetail() {
                             <div className="group">
                                 <label className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-1 block">Next Follow-up</label>
                                 {editing ? (
-                                    <input type="datetime-local" value={toDateTimeLocal(formData.nextFollowUpDate)} onChange={(e) => setFormData({ ...formData, nextFollowUpDate: e.target.value ? new Date(e.target.value).toISOString() : null })} className="w-full bg-secondary/50 border border-transparent focus:border-primary focus:bg-background rounded-xl px-4 py-2 transition-all outline-none font-medium" />
+                                    <input type="datetime-local" value={toDateTimeLocal(formData.nextFollowUpDate)} onChange={(e) => setFormData({ ...formData, nextFollowUpDate: fromDateTimeLocal(e.target.value) })} className="w-full bg-secondary/50 border border-transparent focus:border-primary focus:bg-background rounded-xl px-4 py-2 transition-all outline-none font-medium" />
                                 ) : (
                                     <div className="font-medium">{company.nextFollowUpDate ? new Date(company.nextFollowUpDate).toLocaleString() : '-'}</div>
                                 )}
+                            </div>
+
+                            <div className="group">
+                                <span className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-1 block">Last Contact</span>
+                                <div className="font-medium">{lastContact ? new Date(lastContact).toLocaleString() : '-'}</div>
                             </div>
                         </div>
                     </div>
@@ -400,17 +507,17 @@ export function CompanyDetail() {
                                 <div className="group">
                                     <label className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-1 block">Google Rating</label>
                                     {editing ? (
-                                        <input type="number" step="0.1" min="0" max="5" value={formData.googleRating || ''} onChange={(e) => setFormData({ ...formData, googleRating: parseFloat(e.target.value) })} className="w-full bg-secondary/50 border border-transparent focus:border-primary focus:bg-background rounded-xl px-4 py-2 transition-all outline-none font-medium" />
+                                        <input type="number" step="0.1" min="0" max="5" value={formData.googleRating ?? ''} onChange={(e) => setFormData({ ...formData, googleRating: toNumber(e.target.value) })} className="w-full bg-secondary/50 border border-transparent focus:border-primary focus:bg-background rounded-xl px-4 py-2 transition-all outline-none font-medium" />
                                     ) : (
-                                        <div className="font-medium">{company.googleRating || '-'} / 5</div>
+                                        <div className="font-medium">{company.googleRating ?? '-'} / 5</div>
                                     )}
                                 </div>
                                 <div className="group">
                                     <label className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-1 block">Reviews</label>
                                     {editing ? (
-                                        <input type="number" value={formData.reviewCount || ''} onChange={(e) => setFormData({ ...formData, reviewCount: parseInt(e.target.value) })} className="w-full bg-secondary/50 border border-transparent focus:border-primary focus:bg-background rounded-xl px-4 py-2 transition-all outline-none font-medium" />
+                                        <input type="number" min="0" value={formData.reviewCount ?? ''} onChange={(e) => setFormData({ ...formData, reviewCount: toNumber(e.target.value) })} className="w-full bg-secondary/50 border border-transparent focus:border-primary focus:bg-background rounded-xl px-4 py-2 transition-all outline-none font-medium" />
                                     ) : (
-                                        <div className="font-medium">{company.reviewCount || '0'}</div>
+                                        <div className="font-medium">{company.reviewCount ?? '-'}</div>
                                     )}
                                 </div>
                             </div>
@@ -419,7 +526,7 @@ export function CompanyDetail() {
                                 <div className="group">
                                     <label className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-1 block">Lead Score</label>
                                     {editing ? (
-                                        <input type="number" min="0" max="100" value={formData.leadScore ?? ''} onChange={(e) => setFormData({ ...formData, leadScore: parseInt(e.target.value) })} className="w-full bg-secondary/50 border border-transparent focus:border-primary focus:bg-background rounded-xl px-4 py-2 transition-all outline-none font-medium" />
+                                        <input type="number" min="0" max="100" value={formData.leadScore ?? ''} onChange={(e) => setFormData({ ...formData, leadScore: toNumber(e.target.value) })} className="w-full bg-secondary/50 border border-transparent focus:border-primary focus:bg-background rounded-xl px-4 py-2 transition-all outline-none font-medium" />
                                     ) : (
                                         <div className="font-medium">{company.leadScore ?? '-'} / 100</div>
                                     )}
@@ -427,7 +534,7 @@ export function CompanyDetail() {
                                 <div className="group">
                                     <label className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-1 block">Social Weak?</label>
                                     {editing ? (
-                                        <select value={formData.socialMediaWeak !== undefined && formData.socialMediaWeak !== null ? formData.socialMediaWeak.toString() : ''} onChange={(e) => setFormData({ ...formData, socialMediaWeak: e.target.value === 'true' })} className="w-full bg-secondary/50 border border-transparent focus:border-primary focus:bg-background rounded-xl px-4 py-2 transition-all outline-none font-medium">
+                                        <select value={formData.socialMediaWeak !== undefined && formData.socialMediaWeak !== null ? formData.socialMediaWeak.toString() : ''} onChange={(e) => setFormData({ ...formData, socialMediaWeak: e.target.value === '' ? null : e.target.value === 'true' })} className="w-full bg-secondary/50 border border-transparent focus:border-primary focus:bg-background rounded-xl px-4 py-2 transition-all outline-none font-medium">
                                             <option value="">Select...</option>
                                             <option value="true">Yes</option>
                                             <option value="false">No</option>
@@ -441,14 +548,16 @@ export function CompanyDetail() {
                             <div className="group">
                                 <label className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-1 block">Website Quality</label>
                                 {editing ? (
-                                    <select value={formData.websiteQuality || ''} onChange={(e) => setFormData({ ...formData, websiteQuality: e.target.value })} className="w-full bg-secondary/50 border border-transparent focus:border-primary focus:bg-background rounded-xl px-4 py-2 transition-all outline-none font-medium">
-                                        <option value="">Select...</option>
-                                        <option value="Poor">Poor</option>
-                                        <option value="Average">Average</option>
-                                        <option value="Good">Good</option>
-                                    </select>
+                                    <>
+                                        <input type="text" list="website-qualities" value={formData.websiteQuality || ''} onChange={(e) => setFormData({ ...formData, websiteQuality: e.target.value })} className="w-full bg-secondary/50 border border-transparent focus:border-primary focus:bg-background rounded-xl px-4 py-2 transition-all outline-none font-medium" />
+                                        <datalist id="website-qualities">
+                                            <option value="Poor" />
+                                            <option value="Average" />
+                                            <option value="Good" />
+                                        </datalist>
+                                    </>
                                 ) : (
-                                    <div className="font-medium">{company.websiteQuality || '-'}</div>
+                                    <div className="font-medium break-words">{company.websiteQuality || '-'}</div>
                                 )}
                             </div>
                         </div>
@@ -465,11 +574,12 @@ export function CompanyDetail() {
 
                         <div className="grid sm:grid-cols-2 gap-4">
                             {serviceConfig.map((service) => {
-                                const isActive = formData.serviceStatus?.[service.key as keyof Company['serviceStatus']];
+                                const isActive = formData.serviceStatus?.[service.key];
+                                const campaign = campaigns.find(({ serviceType }) => serviceType === service.campaign);
                                 return (
                                     <div
                                         key={service.key}
-                                        onClick={() => editing && toggleService(service.key as keyof Company['serviceStatus'])}
+                                        onClick={() => editing && toggleService(service.key)}
                                         className={`group relative overflow-hidden rounded-2xl border-2 p-5 transition-all duration-300 ${editing ? 'cursor-pointer hover:scale-[1.02] hover:shadow-lg' : ''
                                             } ${isActive
                                                 ? 'border-primary bg-primary/5'
@@ -493,6 +603,24 @@ export function CompanyDetail() {
                                                 <p className="text-xs text-muted-foreground font-medium">
                                                     {service.description}
                                                 </p>
+                                                {!editing && campaign && (
+                                                    <Link
+                                                        to={`/campaigns/${companyId}`}
+                                                        state={{ campaignId: campaign.id }}
+                                                        className="inline-block mt-2 text-xs font-semibold text-blue-700 hover:underline"
+                                                    >
+                                                        View email campaign →
+                                                    </Link>
+                                                )}
+                                                {!editing && !campaign && !isActive && (
+                                                    <button
+                                                        onClick={() => startCampaign(service.campaign)}
+                                                        disabled={startingCampaign}
+                                                        className="mt-2 text-xs font-semibold text-blue-700 hover:underline disabled:opacity-50"
+                                                    >
+                                                        Start email campaign →
+                                                    </button>
+                                                )}
                                             </div>
 
                                             {/* Custom Toggle for editing mode */}
@@ -510,6 +638,8 @@ export function CompanyDetail() {
                         </div>
                     </div>
 
+                    <ActivityCard companyId={company.id} activities={activities} onChange={fetchActivities} />
+
                     <div className="rounded-3xl border border-border/60 bg-card p-6 shadow-sm">
                         <h3 className="text-lg font-bold mb-6 flex items-center gap-2">
                             <span className="p-2 rounded-lg bg-yellow-50 text-yellow-600 dark:bg-yellow-900/30">📝</span>
@@ -523,7 +653,7 @@ export function CompanyDetail() {
                                 placeholder="Add important notes here..."
                             />
                         ) : (
-                            <div className="prose prose-sm text-muted-foreground">
+                            <div className="text-muted-foreground whitespace-pre-wrap break-words">
                                 {company.notes || 'No notes available.'}
                             </div>
                         )}
@@ -546,6 +676,7 @@ export function CompanyDetail() {
                                 setSelectedMember(null);
                                 setMemberFormData({ name: '', role: '', email: '', phone: '' });
                             }}
+                            aria-label="Add contact"
                             className="h-8 w-8 rounded-full bg-primary/10 text-primary flex items-center justify-center hover:bg-primary hover:text-white transition-colors"
                         >
                             +
@@ -553,20 +684,22 @@ export function CompanyDetail() {
                     </div>
 
                     {(isAddingMember || selectedMember) ? (
-                        <div className="space-y-4 animate-fade-in flex-1 overflow-y-auto pr-2">
+                        <form onSubmit={handleSaveMember} className="space-y-4 animate-fade-in flex-1 overflow-y-auto pr-2">
                             <div>
-                                <label className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-1 block">Name</label>
+                                <label className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-1 block">Name *</label>
                                 <input
                                     type="text"
+                                    required
                                     value={memberFormData.name || ''}
                                     onChange={e => setMemberFormData({...memberFormData, name: e.target.value})}
                                     className="w-full bg-secondary/50 border border-transparent focus:border-primary focus:bg-background rounded-xl px-3 py-2 text-sm outline-none"
                                 />
                             </div>
                             <div>
-                                <label className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-1 block">Role</label>
+                                <label className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-1 block">Role *</label>
                                 <input
                                     type="text"
+                                    required
                                     value={memberFormData.role || ''}
                                     onChange={e => setMemberFormData({...memberFormData, role: e.target.value})}
                                     className="w-full bg-secondary/50 border border-transparent focus:border-primary focus:bg-background rounded-xl px-3 py-2 text-sm outline-none"
@@ -592,12 +725,14 @@ export function CompanyDetail() {
                             </div>
                             <div className="flex gap-2 pt-2">
                                 <button
-                                    onClick={handleSaveMember}
-                                    className="flex-1 bg-primary text-white text-sm font-medium py-2 rounded-xl hover:bg-primary/90 transition-colors"
+                                    type="submit"
+                                    disabled={savingMember}
+                                    className="flex-1 bg-primary text-white text-sm font-medium py-2 rounded-xl hover:bg-primary/90 transition-colors disabled:opacity-50"
                                 >
-                                    Save
+                                    {savingMember ? 'Saving...' : 'Save'}
                                 </button>
                                 <button
+                                    type="button"
                                     onClick={() => {
                                         setIsAddingMember(false);
                                         setSelectedMember(null);
@@ -607,7 +742,7 @@ export function CompanyDetail() {
                                     Cancel
                                 </button>
                             </div>
-                        </div>
+                        </form>
                     ) : (
                         <div className="space-y-3 overflow-y-auto flex-1 pr-2">
                             {teamMembers.length === 0 ? (
@@ -628,8 +763,9 @@ export function CompanyDetail() {
                                             <p className="text-xs text-muted-foreground">{member.role}</p>
                                         </div>
                                         <button 
-                                            onClick={(e) => { e.stopPropagation(); handleDeleteMember(member.id); }}
-                                            className="opacity-0 group-hover:opacity-100 text-red-500 hover:text-red-700 transition-opacity p-1"
+                                            onClick={(e) => { e.stopPropagation(); setDeletingMember(member); }}
+                                            aria-label={`Remove ${member.name}`}
+                                            className="md:opacity-0 group-hover:opacity-100 focus:opacity-100 text-red-500 hover:text-red-700 transition-opacity p-1"
                                         >
                                             🗑️
                                         </button>
@@ -681,6 +817,16 @@ export function CompanyDetail() {
                     </div>
                 </div>
             </div>
+
+            <ConfirmationDialog
+                isOpen={deletingMember !== null}
+                onClose={() => setDeletingMember(null)}
+                onConfirm={() => deletingMember && handleDeleteMember(deletingMember.id)}
+                title={`Remove ${deletingMember?.name ?? 'this contact'}?`}
+                message="This contact will be deleted from the company."
+                confirmLabel="Remove"
+                isDestructive
+            />
         </div>
     );
 }

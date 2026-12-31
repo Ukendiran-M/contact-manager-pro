@@ -1,8 +1,9 @@
 import { useState, useRef } from 'react';
 import { createPortal } from 'react-dom';
-import { parseCSV, parseExcel, downloadTemplate } from '../lib/csvParser';
+import { parseCSV, parseExcel, downloadTemplate, type ParsedCompany, type RowMessage } from '../lib/csvParser';
+import { companyStatus } from '../lib/companies';
 import { useToastStore } from '../stores/toastStore';
-import api from '../lib/api';
+import api, { errorMessage } from '../lib/api';
 
 // The API runs on the Cloudflare Workers free plan, which limits CPU time per
 // request, so large files are sent in several smaller requests.
@@ -17,14 +18,33 @@ interface BulkImportModalProps {
 
 export function BulkImportModal({ isOpen, onClose, portfolioId, onSuccess }: BulkImportModalProps) {
     const [file, setFile] = useState<File | null>(null);
-    const [preview, setPreview] = useState<any[]>([]);
-    const [errors, setErrors] = useState<any[]>([]);
+    const [preview, setPreview] = useState<ParsedCompany[]>([]);
+    const [errors, setErrors] = useState<RowMessage[]>([]);
+    const [warnings, setWarnings] = useState<RowMessage[]>([]);
+    const [rejected, setRejected] = useState<string[]>([]);
     const [importing, setImporting] = useState(false);
     const [dragActive, setDragActive] = useState(false);
     const fileInputRef = useRef<HTMLInputElement>(null);
     const addToast = useToastStore((state) => state.addToast);
 
     if (!isOpen) return null;
+
+    const reset = () => {
+        setFile(null);
+        setPreview([]);
+        setErrors([]);
+        setWarnings([]);
+        setRejected([]);
+        // Otherwise choosing the same file again does nothing
+        if (fileInputRef.current) fileInputRef.current.value = '';
+    };
+
+    // A file that was already imported must not still be there when the window opens again
+    const close = () => {
+        if (importing) return;
+        reset();
+        onClose();
+    };
 
     const handleDrag = (e: React.DragEvent) => {
         e.preventDefault();
@@ -62,37 +82,34 @@ export function BulkImportModal({ isOpen, onClose, portfolioId, onSuccess }: Bul
             return;
         }
 
+        reset();
         setFile(selectedFile);
-        setPreview([]);
-        setErrors([]);
 
         const reader = new FileReader();
 
         reader.onload = (event) => {
             const result = event.target?.result;
 
-            let parseResult;
+            let parsed;
 
             if (isCSV && typeof result === 'string') {
-                parseResult = parseCSV(result);
+                parsed = parseCSV(result);
             } else if (isExcel && result instanceof ArrayBuffer) {
-                parseResult = parseExcel(result);
+                parsed = parseExcel(result);
             } else {
                 addToast('Failed to read file format', 'error');
                 return;
             }
 
-            if (parseResult.success && parseResult.data) {
-                setPreview(parseResult.data);
-                if (parseResult.errors && parseResult.errors.length > 0) {
-                    setErrors(parseResult.errors);
-                    addToast(`${parseResult.errors.length} rows have errors`, 'error');
-                } else {
-                    addToast(`Loaded ${parseResult.data.length} companies`, 'success');
-                }
+            setPreview(parsed.companies);
+            setErrors(parsed.errors);
+            setWarnings(parsed.warnings);
+            if (parsed.companies.length === 0) {
+                addToast('No companies could be read from this file', 'error');
+            } else if (parsed.errors.length > 0) {
+                addToast(`${parsed.errors.length} rows have errors`, 'error');
             } else {
-                setErrors(parseResult.errors || []);
-                addToast('Failed to parse file data', 'error');
+                addToast(`Loaded ${parsed.companies.length} companies`, 'success');
             }
         };
 
@@ -107,19 +124,8 @@ export function BulkImportModal({ isOpen, onClose, portfolioId, onSuccess }: Bul
         if (!file) return;
 
         setImporting(true);
-        // Re-parsing is not needed if we trust preview state, but to be safe and reuse logic:
-        // Actually we have the data in 'preview' (which is parsed data).
-        // Let's us 'preview' directly for import if no errors?
-        // But 'preview' might filter out bad rows? No, preview is all parsed data (valid ones).
-        // Let's use 'preview' data for source of truth for import.
-
-        if (errors.length > 0) {
-            // If usage policy allows skipping errors:
-            // For now let's just use what was successfully parsed in preview
-        }
-
         let imported = 0;
-        let failed = 0;
+        const failures: string[] = [];
 
         try {
             for (let i = 0; i < preview.length; i += IMPORT_BATCH_SIZE) {
@@ -128,22 +134,27 @@ export function BulkImportModal({ isOpen, onClose, portfolioId, onSuccess }: Bul
                     portfolioId,
                 });
                 imported += response.data.data.imported;
-                failed += response.data.data.failed;
+                for (const { error, data } of response.data.data.results.errors) {
+                    failures.push(`${data?.name ?? 'Unnamed company'}: ${error}`);
+                }
             }
 
-            addToast(`Successfully imported ${imported} companies!`, 'success');
-
-            if (failed > 0) {
-                addToast(`${failed} companies failed to import by backend validation`, 'error');
+            if (imported > 0) {
+                addToast(`Successfully imported ${imported} companies!`, 'success');
+                onSuccess();
             }
-
-            onSuccess();
-            onClose();
-        } catch (error: any) {
-            const message = error.response?.data?.message || 'Import failed';
+            if (failures.length === 0) {
+                close();
+            } else {
+                // Everything else is saved: show what is left, with nothing to import twice
+                reset();
+                setRejected(failures);
+            }
+        } catch (error) {
+            const message = errorMessage(error, 'Import failed');
             if (imported > 0) {
                 // Earlier batches are already saved: drop them so a retry does not duplicate them
-                setPreview(preview.slice(imported + failed));
+                setPreview(preview.slice(imported + failures.length));
                 addToast(`${message}. The first ${imported} companies were imported; retry to import the rest.`, 'error');
                 onSuccess();
             } else {
@@ -165,7 +176,7 @@ export function BulkImportModal({ isOpen, onClose, portfolioId, onSuccess }: Bul
                         <p className="text-muted-foreground mt-1">Bulk upload using CSV or Excel format</p>
                     </div>
                     <button
-                        onClick={onClose}
+                        onClick={close}
                         className="h-9 w-9 rounded-full bg-muted/50 hover:bg-muted flex items-center justify-center transition-colors"
                     >
                         ✕
@@ -184,8 +195,8 @@ export function BulkImportModal({ isOpen, onClose, portfolioId, onSuccess }: Bul
                         </div>
                         <div className="flex-1 min-w-0">
                             <h3 className="font-bold text-foreground">Need the correct format?</h3>
-                            <p className="text-sm text-black mt-1">
-                                Download our template to prevent formatting errors.
+                            <p className="text-sm text-muted-foreground mt-1">
+                                Download our template to prevent formatting errors. Write dates as 2027-06-10 or day/month/year.
                             </p>
                         </div>
                         <button
@@ -231,14 +242,12 @@ export function BulkImportModal({ isOpen, onClose, portfolioId, onSuccess }: Bul
                                                 {file.name}
                                             </p>
                                             <p className="text-sm text-muted-foreground mt-1">
-                                                {(file.size / 1024).toFixed(1)} KB • Ready to import
+                                                {(file.size / 1024).toFixed(1)} KB{preview.length > 0 && ' • Ready to import'}
                                             </p>
                                             <button
                                                 onClick={(e) => {
                                                     e.preventDefault();
-                                                    setFile(null);
-                                                    setPreview([]);
-                                                    setErrors([]);
+                                                    reset();
                                                 }}
                                                 className="mt-4 text-sm text-red-500 hover:text-red-600 font-medium hover:underline"
                                             >
@@ -279,7 +288,7 @@ export function BulkImportModal({ isOpen, onClose, portfolioId, onSuccess }: Bul
                                         ⚠️
                                     </div>
                                     <h3 className="font-bold text-red-900 dark:text-red-100">
-                                        {errors.length} Parsing Error{errors.length > 1 ? 's' : ''}
+                                        {errors.length} row{errors.length > 1 ? 's' : ''} cannot be imported
                                     </h3>
                                 </div>
                                 <div className="max-h-40 overflow-y-auto pr-2 space-y-2 custom-scrollbar">
@@ -291,6 +300,32 @@ export function BulkImportModal({ isOpen, onClose, portfolioId, onSuccess }: Bul
                                     ))}
                                 </div>
                             </div>
+                        </div>
+                    )}
+
+                    {/* Rows the server refused */}
+                    {rejected.length > 0 && (
+                        <div className="mt-8 p-4 rounded-2xl bg-red-50 border border-red-200">
+                            <h3 className="font-bold text-red-900 mb-3">
+                                {rejected.length} compan{rejected.length > 1 ? 'ies were' : 'y was'} not imported
+                            </h3>
+                            <ul className="max-h-40 overflow-y-auto space-y-1 text-sm text-red-700">
+                                {rejected.map((message, idx) => <li key={idx}>{message}</li>)}
+                            </ul>
+                        </div>
+                    )}
+
+                    {/* Values that were left out */}
+                    {warnings.length > 0 && (
+                        <div className="mt-8 p-4 rounded-2xl bg-amber-50 border border-amber-200">
+                            <h3 className="font-bold text-amber-900 mb-3">
+                                Check {warnings.length} value{warnings.length > 1 ? 's' : ''} before importing
+                            </h3>
+                            <ul className="max-h-40 overflow-y-auto space-y-1 text-sm text-amber-800">
+                                {warnings.map((warning, idx) => (
+                                    <li key={idx}><span className="font-semibold">Row {warning.row}:</span> {warning.message}</li>
+                                ))}
+                            </ul>
                         </div>
                     )}
 
@@ -323,7 +358,7 @@ export function BulkImportModal({ isOpen, onClose, portfolioId, onSuccess }: Bul
                                                     <td className="px-4 py-3 text-muted-foreground">{row.primaryEmail}</td>
                                                     <td className="px-4 py-3">
                                                         <span className="px-2.5 py-0.5 rounded-full text-xs font-medium bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-300 border border-blue-200 dark:border-blue-800">
-                                                            {row.status || 'NEW'}
+                                                            {companyStatus(row.status).label}
                                                         </span>
                                                     </td>
                                                 </tr>
@@ -344,7 +379,7 @@ export function BulkImportModal({ isOpen, onClose, portfolioId, onSuccess }: Bul
                 {/* Footer Actions */}
                 <div className="px-8 py-5 border-t border-border bg-muted/20 flex items-center justify-end gap-3 shrink-0">
                     <button
-                        onClick={onClose}
+                        onClick={close}
                         className="px-6 py-2.5 rounded-xl border border-border font-medium hover:bg-muted transition-colors"
                     >
                         Cancel

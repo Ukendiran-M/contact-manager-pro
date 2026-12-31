@@ -5,6 +5,7 @@ export const ROLES = ['ADMIN', 'CALLER'] as const;
 // CLOSED is shown as "Client"
 export const COMPANY_STATUSES = ['HOT_LEAD', 'FOLLOW_UP', 'NEW', 'COLD', 'CLOSED'] as const;
 export const SERVICE_TYPES = ['WEBSITE', 'SEO', 'SOCIAL_ADS', 'ORGANIC_SOCIAL', 'AUTOMATIONS'] as const;
+export const ACTIVITY_TYPES = ['CALL', 'APPOINTMENT'] as const;
 export const EMAIL_STATUSES = ['SCHEDULED', 'SENT', 'OPENED', 'CLICKED', 'BOUNCED', 'FAILED'] as const;
 
 // SQLite has no enum, boolean or timestamp types: enums are text with a CHECK,
@@ -85,6 +86,22 @@ export const teamMembers = sqliteTable('TeamMember', {
     createdAt: createdAt(),
     updatedAt: updatedAt(),
 }, (t) => [index('TeamMember_companyId_idx').on(t.companyId)]);
+
+/** Calls made to a company and appointments booked with it. */
+export const activities = sqliteTable('Activity', {
+    id: id(),
+    companyId: text('companyId').notNull().references(() => companies.id, { onDelete: 'cascade' }),
+    userId: text('userId').references(() => users.id, { onDelete: 'set null' }),
+    type: text('type', { enum: ACTIVITY_TYPES }).notNull(),
+    notes: text('notes'),
+    // When the appointment takes place
+    scheduledAt: timestamp('scheduledAt'),
+    createdAt: createdAt(),
+}, (t) => [
+    index('Activity_companyId_idx').on(t.companyId),
+    index('Activity_createdAt_idx').on(t.createdAt),
+    oneOf('Activity_type_check', t.type, ACTIVITY_TYPES),
+]);
 
 export const emailCampaigns = sqliteTable('EmailCampaign', {
     id: id(),

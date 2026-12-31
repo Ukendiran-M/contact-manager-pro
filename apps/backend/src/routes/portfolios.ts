@@ -10,7 +10,7 @@ const router = new Hono<AppEnv>();
 
 // Validation schemas
 const createPortfolioSchema = z.object({
-    name: z.string().min(2),
+    name: z.string().trim().min(1, 'Required'),
     description: z.string().optional(),
 });
 

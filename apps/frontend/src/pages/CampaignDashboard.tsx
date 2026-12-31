@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
-import { useParams } from 'react-router-dom';
-import api from '../lib/api';
+import { Link, useLocation, useParams } from 'react-router-dom';
+import { EmailEditor, type Email } from '../components/EmailEditor';
+import api, { errorMessage } from '../lib/api';
 import { useToastStore } from '../stores/toastStore';
 
 interface Campaign {
@@ -9,18 +10,9 @@ interface Campaign {
     serviceType: string;
     currentStage: number;
     isActive: boolean;
-    nextScheduledAt: string;
     createdAt: string;
-    companyName?: string; // Optional if we fetch it
-}
-
-interface Email {
-    id: string;
-    campaignId: string;
-    stage: number;
-    subject: string;
-    status: string;
-    sentAt?: string;
+    companyName: string;
+    companyEmail: string | null;
 }
 
 const serviceConfig: Record<string, { label: string; icon: string; color: string; bg: string }> = {
@@ -33,28 +25,32 @@ const serviceConfig: Record<string, { label: string; icon: string; color: string
 
 export function CampaignDashboard() {
     const { companyId } = useParams();
+    // The company page links to one of its campaigns
+    const requestedId = (useLocation().state as { campaignId?: string } | null)?.campaignId;
     const [campaigns, setCampaigns] = useState<Campaign[]>([]);
     const [selectedCampaign, setSelectedCampaign] = useState<Campaign | null>(null);
     const [emails, setEmails] = useState<Email[]>([]);
     const [loading, setLoading] = useState(true);
+    const [busy, setBusy] = useState(false);
     const addToast = useToastStore((state) => state.addToast);
 
     useEffect(() => {
-        fetchCampaigns();
+        setSelectedCampaign(null);
+        fetchCampaigns(true);
     }, [companyId]);
 
-    const fetchCampaigns = async () => {
+    const fetchCampaigns = async (selectOne = false) => {
         try {
-            const response = await api.get(`/api/campaigns${companyId ? `?companyId=${companyId}` : ''}`);
-            setCampaigns(response.data.data.campaigns);
+            const response = await api.get('/api/campaigns', { params: { companyId } });
+            const list: Campaign[] = response.data.data.campaigns;
+            setCampaigns(list);
 
-            // Select first campaign by default if available and none selected
-            if (response.data.data.campaigns.length > 0 && !selectedCampaign) {
-                fetchCampaignDetails(response.data.data.campaigns[0].id);
+            const first = list.find(({ id }) => id === requestedId) ?? list[0];
+            if (selectOne && first) {
+                await fetchCampaignDetails(first.id);
             }
         } catch (error) {
-            console.error('Failed to fetch campaigns:', error);
-            addToast('Failed to load campaigns', 'error');
+            addToast(errorMessage(error, 'Failed to load campaigns'), 'error');
         } finally {
             setLoading(false);
         }
@@ -67,18 +63,23 @@ export function CampaignDashboard() {
             setSelectedCampaign(campaign);
             setEmails(campaign.emails || []);
         } catch (error) {
-            console.error('Failed to fetch campaign details:', error);
+            addToast(errorMessage(error, 'Failed to load the campaign'), 'error');
         }
     };
 
     const progressCampaign = async (campaignId: string) => {
+        // A second click would add the next email twice
+        if (busy) return;
+        setBusy(true);
         try {
             await api.post(`/api/campaigns/${campaignId}/progress`);
             await fetchCampaigns();
             await fetchCampaignDetails(campaignId);
             addToast('Campaign progressed to next stage', 'success');
-        } catch (error: any) {
-            addToast(error.response?.data?.message || 'Failed to progress campaign', 'error');
+        } catch (error) {
+            addToast(errorMessage(error, 'Failed to progress campaign'), 'error');
+        } finally {
+            setBusy(false);
         }
     };
 
@@ -86,13 +87,19 @@ export function CampaignDashboard() {
         try {
             await api.patch(`/api/campaigns/${campaignId}/toggle`);
             await fetchCampaigns();
-            if (selectedCampaign?.id === campaignId) {
-                setSelectedCampaign(prev => prev ? { ...prev, isActive: !prev.isActive } : null);
-            }
+            await fetchCampaignDetails(campaignId);
             addToast('Campaign status updated', 'success');
         } catch (error) {
-            console.error('Failed to toggle campaign:', error);
-            addToast('Failed to update campaign status', 'error');
+            addToast(errorMessage(error, 'Failed to update campaign status'), 'error');
+        }
+    };
+
+    const markUnsent = async (email: Email) => {
+        try {
+            await api.patch(`/api/campaigns/emails/${email.id}/sent`, { sent: false });
+            await fetchCampaignDetails(email.campaignId);
+        } catch (error) {
+            addToast(errorMessage(error, 'Failed to update the email'), 'error');
         }
     };
 
@@ -114,8 +121,14 @@ export function CampaignDashboard() {
                 <div>
                     <h1 className="text-3xl font-bold tracking-tight">Campaign Dashboard</h1>
                     <p className="text-muted-foreground mt-1">
-                        Monitor and control automated email sequences
+                        Prepare and track six emails per service. You send each one from your own mail app.
                     </p>
+                    {companyId && (
+                        <p className="text-sm mt-2 flex gap-4">
+                            <Link to={`/companies/${companyId}`} className="font-medium text-blue-700 hover:underline">← Back to company</Link>
+                            <Link to="/campaigns" className="font-medium text-blue-700 hover:underline">Show all campaigns</Link>
+                        </p>
+                    )}
                 </div>
                 <div className="flex gap-3">
                     <div className="px-4 py-2 rounded-xl bg-card border border-border flex items-center gap-3 shadow-sm">
@@ -152,10 +165,10 @@ export function CampaignDashboard() {
                                             <div className={`h-10 w-10 rounded-xl flex items-center justify-center text-xl ${config.bg} ${config.color}`}>
                                                 {config.icon}
                                             </div>
-                                            <div>
-                                                <h3 className="font-semibold text-sm">{config.label}</h3>
+                                            <div className="min-w-0">
+                                                <h3 className="font-semibold text-sm break-words">{campaign.companyName}</h3>
                                                 <p className="text-xs text-muted-foreground">
-                                                    {new Date(campaign.createdAt).toLocaleDateString()}
+                                                    {config.label} · {new Date(campaign.createdAt).toLocaleDateString()}
                                                 </p>
                                             </div>
                                         </div>
@@ -183,7 +196,7 @@ export function CampaignDashboard() {
                                 <div className="text-4xl mb-3">📭</div>
                                 <h3 className="text-base font-semibold">No Campaigns</h3>
                                 <p className="text-sm text-muted-foreground mt-1">
-                                    Campaigns are created automatically when service gaps are detected.
+                                    Open a company and choose "Start email campaign" on a service it is missing.
                                 </p>
                             </div>
                         )}
@@ -201,7 +214,7 @@ export function CampaignDashboard() {
                                 </div>
 
                                 <div className="relative z-10">
-                                    <div className="flex items-center justify-between mb-6">
+                                    <div className="flex flex-wrap items-center justify-between gap-4 mb-6">
                                         <div>
                                             <span className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-primary/10 text-primary text-xs font-bold uppercase tracking-wider mb-3">
                                                 {selectedCampaign.isActive ? 'Active Campaign' : 'Paused Campaign'}
@@ -209,6 +222,9 @@ export function CampaignDashboard() {
                                             <h2 className="text-3xl font-bold">
                                                 {serviceConfig[selectedCampaign.serviceType]?.label || selectedCampaign.serviceType}
                                             </h2>
+                                            <Link to={`/companies/${selectedCampaign.companyId}`} className="text-blue-700 font-medium hover:underline">
+                                                {selectedCampaign.companyName}
+                                            </Link>
                                         </div>
                                         <button
                                             onClick={() => toggleCampaign(selectedCampaign.id)}
@@ -242,7 +258,7 @@ export function CampaignDashboard() {
                                                             }`}>
                                                             {isCompleted ? '✓' : stage + 1}
                                                         </div>
-                                                        <span className={`text-xs font-semibold uppercase ${isCurrent ? 'text-primary' : 'text-muted-foreground'
+                                                        <span className={`hidden sm:block text-xs font-semibold uppercase ${isCurrent ? 'text-primary' : 'text-muted-foreground'
                                                             }`}>
                                                             Stage {stage + 1}
                                                         </span>
@@ -263,9 +279,10 @@ export function CampaignDashboard() {
                                     {selectedCampaign.currentStage < 5 && (
                                         <button
                                             onClick={() => progressCampaign(selectedCampaign.id)}
-                                            className="text-xs font-medium text-primary hover:underline"
+                                            disabled={busy || !selectedCampaign.isActive}
+                                            className="text-xs font-medium text-primary hover:underline disabled:opacity-50 disabled:no-underline"
                                         >
-                                            Fast-forward to next stage →
+                                            {selectedCampaign.isActive ? 'Go to next stage →' : 'Resume the campaign to go on'}
                                         </button>
                                     )}
                                 </div>
@@ -294,7 +311,7 @@ export function CampaignDashboard() {
                                                         <div className="flex items-center justify-between mb-1">
                                                             <h4 className={`font-semibold text-sm truncate pr-4 ${isCurrent ? 'text-foreground' : 'text-muted-foreground'
                                                                 }`}>
-                                                                {email?.subject || `Email Template for Stage ${stage + 1}`}
+                                                                {email?.subject || `Email ${stage + 1}`}
                                                             </h4>
                                                             <div className="flex-shrink-0">
                                                                 {email?.status === 'SENT' ? (
@@ -305,11 +322,11 @@ export function CampaignDashboard() {
                                                                 ) : isCurrent ? (
                                                                     <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-blue-50 text-blue-700 border border-blue-200">
                                                                         <span className="w-1.5 h-1.5 rounded-full bg-blue-500 animate-pulse"></span>
-                                                                        In Progress
+                                                                        Ready to send
                                                                     </span>
                                                                 ) : (
                                                                     <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-gray-50 text-gray-600 border border-gray-200">
-                                                                        Pending
+                                                                        {email ? 'Not sent' : 'Later'}
                                                                     </span>
                                                                 )}
                                                             </div>
@@ -317,10 +334,23 @@ export function CampaignDashboard() {
 
                                                         <p className="text-xs text-muted-foreground">
                                                             {email?.sentAt
-                                                                ? `Sent on ${new Date(email.sentAt).toLocaleDateString()} at ${new Date(email.sentAt).toLocaleTimeString()}`
-                                                                : 'Waiting for trigger conditions...'
+                                                                ? `Marked as sent on ${new Date(email.sentAt).toLocaleString()}`
+                                                                : email ? 'Not sent yet' : 'The draft appears when the campaign reaches this stage'
                                                             }
+                                                            {email?.status === 'SENT' && (
+                                                                <button onClick={() => markUnsent(email)} className="ml-2 font-medium text-blue-700 hover:underline">
+                                                                    Undo
+                                                                </button>
+                                                            )}
                                                         </p>
+                                                        {email && email.status !== 'SENT' && (
+                                                            <EmailEditor
+                                                                key={email.id}
+                                                                email={email}
+                                                                recipient={selectedCampaign.companyEmail}
+                                                                onChange={() => fetchCampaignDetails(selectedCampaign.id)}
+                                                            />
+                                                        )}
                                                     </div>
                                                 </div>
                                             </div>

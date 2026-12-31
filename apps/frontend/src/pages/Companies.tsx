@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
-import api from '../lib/api';
+import { Link, useParams, useNavigate } from 'react-router-dom';
+import api, { errorMessage } from '../lib/api';
+import { companyStatus, type ServiceStatus } from '../lib/companies';
 import { BulkImportModal } from '../components/BulkImportModal';
 import { AddCompanyModal } from '../components/AddCompanyModal';
 
@@ -9,23 +10,19 @@ interface Company {
     name: string;
     industry: string;
     primaryPhone: string;
-    primaryEmail: string;
+    primaryEmail: string | null;
     notes?: string;
     status: string;
-    serviceStatus: {
-        hasWebsite: boolean;
-        hasSEO: boolean;
-        hasSocialAds: boolean;
-        hasOrganicSocial: boolean;
-        hasAutomations: boolean;
-    };
+    serviceStatus: ServiceStatus | null;
 }
 
 export function Companies() {
     const { portfolioId } = useParams();
     const navigate = useNavigate();
     const [companies, setCompanies] = useState<Company[]>([]);
+    const [portfolioName, setPortfolioName] = useState('');
     const [loading, setLoading] = useState(true);
+    const [error, setError] = useState('');
     const [showImportModal, setShowImportModal] = useState(false);
     const [showAddModal, setShowAddModal] = useState(false);
 
@@ -35,22 +32,27 @@ export function Companies() {
 
     const fetchCompanies = async () => {
         try {
-            const response = await api.get(`/api/companies?portfolioId=${portfolioId}`);
-            setCompanies(response.data.data.companies);
-        } catch (error) {
-            console.error('Failed to fetch companies:', error);
+            const [portfolio, list] = await Promise.all([
+                api.get(`/api/portfolios/${portfolioId}`),
+                api.get('/api/companies', { params: { portfolioId } }),
+            ]);
+            setPortfolioName(portfolio.data.data.portfolio.name);
+            setCompanies(list.data.data.companies);
+            setError('');
+        } catch (err) {
+            setError(errorMessage(err, 'Failed to load the companies'));
         } finally {
             setLoading(false);
         }
     };
 
-    const getServiceGaps = (serviceStatus: Company['serviceStatus']) => {
+    const getServiceGaps = (serviceStatus: ServiceStatus | null) => {
         const gaps = [];
-        if (!serviceStatus.hasWebsite) gaps.push({ label: 'Website', color: 'bg-rose-100 text-rose-700 border-rose-200' });
-        if (!serviceStatus.hasSEO) gaps.push({ label: 'SEO', color: 'bg-amber-100 text-amber-700 border-amber-200' });
-        if (!serviceStatus.hasSocialAds) gaps.push({ label: 'Ads', color: 'bg-blue-100 text-blue-700 border-blue-200' });
-        if (!serviceStatus.hasOrganicSocial) gaps.push({ label: 'Social', color: 'bg-purple-100 text-purple-700 border-purple-200' });
-        if (!serviceStatus.hasAutomations) gaps.push({ label: 'Auto', color: 'bg-emerald-100 text-emerald-700 border-emerald-200' });
+        if (!serviceStatus?.hasWebsite) gaps.push({ label: 'Website', color: 'bg-rose-100 text-rose-700 border-rose-200' });
+        if (!serviceStatus?.hasSEO) gaps.push({ label: 'SEO', color: 'bg-amber-100 text-amber-700 border-amber-200' });
+        if (!serviceStatus?.hasSocialAds) gaps.push({ label: 'Ads', color: 'bg-blue-100 text-blue-700 border-blue-200' });
+        if (!serviceStatus?.hasOrganicSocial) gaps.push({ label: 'Social', color: 'bg-purple-100 text-purple-700 border-purple-200' });
+        if (!serviceStatus?.hasAutomations) gaps.push({ label: 'Auto', color: 'bg-emerald-100 text-emerald-700 border-emerald-200' });
         return gaps;
     };
 
@@ -62,11 +64,21 @@ export function Companies() {
         );
     }
 
+    if (error) {
+        return (
+            <div role="alert" className="text-center py-20">
+                <p className="text-muted-foreground mb-4">{error}</p>
+                <Link to="/portfolios" className="text-primary font-medium hover:underline">Back to portfolios</Link>
+            </div>
+        );
+    }
+
     return (
         <div className="space-y-8 animate-fade-in">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-4">
                 <div>
-                    <h1 className="text-3xl font-bold tracking-tight">Companies</h1>
+                    <Link to="/portfolios" className="text-sm text-muted-foreground hover:text-foreground">← Portfolios</Link>
+                    <h1 className="text-3xl font-bold tracking-tight">{portfolioName}</h1>
                     <p className="text-muted-foreground mt-1">Manage your company contacts and service gaps</p>
                 </div>
                 <div className="flex gap-3">
@@ -108,6 +120,7 @@ export function Companies() {
                         <tbody>
                             {companies.map((company) => {
                                 const gaps = getServiceGaps(company.serviceStatus);
+                                const status = companyStatus(company.status);
                                 return (
                                     <tr
                                         key={company.id}
@@ -147,19 +160,9 @@ export function Companies() {
                                             </div>
                                         </td>
                                         <td className="px-6 py-4">
-                                            <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium border ${company.status === 'HOT_LEAD' ? 'bg-red-50 text-red-700 border-red-200' :
-                                                company.status === 'FOLLOW_UP' ? 'bg-yellow-50 text-yellow-700 border-yellow-200' :
-                                                    company.status === 'NEW' ? 'bg-blue-50 text-blue-700 border-blue-200' :
-                                                        company.status === 'CLOSED' ? 'bg-emerald-50 text-emerald-700 border-emerald-200' :
-                                                        'bg-gray-50 text-gray-600 border-gray-200'
-                                                }`}>
-                                                <span className={`w-1.5 h-1.5 rounded-full mr-1.5 ${company.status === 'HOT_LEAD' ? 'bg-red-500' :
-                                                    company.status === 'FOLLOW_UP' ? 'bg-yellow-500' :
-                                                        company.status === 'NEW' ? 'bg-blue-500' :
-                                                            company.status === 'CLOSED' ? 'bg-emerald-500' :
-                                                            'bg-gray-400'
-                                                    }`}></span>
-                                                {company.status === 'CLOSED' ? 'CLIENT' : company.status.replace('_', ' ')}
+                                            <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium border whitespace-nowrap uppercase ${status.badge}`}>
+                                                <span className={`w-1.5 h-1.5 rounded-full mr-1.5 ${status.dot}`}></span>
+                                                {status.label}
                                             </span>
                                         </td>
                                         <td className="px-6 py-4 text-right">

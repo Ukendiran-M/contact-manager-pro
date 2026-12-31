@@ -21,12 +21,12 @@ export const useToastStore = create<ToastState>((set) => ({
             toasts: [...state.toasts, { id, message, type }],
         }));
 
-        // Auto-remove after 3 seconds
+        // Auto-remove, leaving more time to read what went wrong
         setTimeout(() => {
             set((state) => ({
                 toasts: state.toasts.filter((t) => t.id !== id),
             }));
-        }, 3000);
+        }, type === 'error' ? 7000 : 3000);
     },
 
     removeToast: (id: string) => {

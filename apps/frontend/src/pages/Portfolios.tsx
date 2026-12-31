@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
-import api from '../lib/api';
+import api, { errorMessage } from '../lib/api';
+import { useToastStore } from '../stores/toastStore';
 import { AddPortfolioModal } from '../components/AddPortfolioModal';
 import { EditPortfolioModal } from '../components/EditPortfolioModal';
 
@@ -22,6 +23,8 @@ export function Portfolios() {
     const [showAddModal, setShowAddModal] = useState(false);
     const [showEditModal, setShowEditModal] = useState(false);
     const [selectedPortfolio, setSelectedPortfolio] = useState<Portfolio | null>(null);
+    const [failed, setFailed] = useState(false);
+    const addToast = useToastStore((state) => state.addToast);
 
     useEffect(() => {
         fetchPortfolios();
@@ -31,8 +34,10 @@ export function Portfolios() {
         try {
             const response = await api.get('/api/portfolios');
             setPortfolios(response.data.data.portfolios);
+            setFailed(false);
         } catch (error) {
-            console.error('Failed to fetch portfolios:', error);
+            setFailed(true);
+            addToast(errorMessage(error, 'Failed to load portfolios'), 'error');
         } finally {
             setLoading(false);
         }
@@ -54,7 +59,7 @@ export function Portfolios() {
 
     return (
         <div className="space-y-8 animate-fade-in">
-            <div className="flex items-end justify-between">
+            <div className="flex flex-wrap items-end justify-between gap-4">
                 <div>
                     <h1 className="text-4xl font-bold tracking-tight text-foreground">My Portfolios</h1>
                     <p className="text-muted-foreground mt-2 text-lg">
@@ -115,7 +120,11 @@ export function Portfolios() {
                     </div>
                 ))}
 
-                {portfolios.length === 0 && (
+                {failed && portfolios.length === 0 && (
+                    <p className="col-span-full text-center py-20 text-muted-foreground">The portfolios could not be loaded. Reload the page to try again.</p>
+                )}
+
+                {!failed && portfolios.length === 0 && (
                     <div className="col-span-full text-center py-20 bg-muted/10 rounded-2xl border border-dashed border-border">
                         <div className="h-16 w-16 bg-muted/30 rounded-full flex items-center justify-center mx-auto mb-4 text-3xl">
                             📁

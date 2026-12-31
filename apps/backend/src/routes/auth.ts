@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm';
+import { desc, eq, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { z } from 'zod';
 import { portfolios, users } from '../db/schema';
@@ -12,15 +12,26 @@ const router = new Hono<AppEnv>();
 
 // Validation schemas
 const registerSchema = z.object({
-    email: z.string().email(),
+    email: z.string().trim().email(),
     password: z.string().min(8),
     name: z.string().min(2),
 });
 
 const loginSchema = z.object({
-    email: z.string().email(),
+    email: z.string().trim().email(),
     password: z.string(),
 });
+
+/** Finds a user whatever the capitals in the email, preferring an exact match. */
+const findUserByEmail = async (db: AppEnv['Variables']['db'], email: string) => {
+    const [user] = await db
+        .select()
+        .from(users)
+        .where(sql`lower(${users.email}) = ${email.toLowerCase()}`)
+        .orderBy(desc(sql`${users.email} = ${email}`))
+        .limit(1);
+    return user;
+};
 
 // Register endpoint. Every user can see and edit all companies, so it stays closed unless explicitly enabled.
 router.post('/register', async (c) => {
@@ -31,8 +42,7 @@ router.post('/register', async (c) => {
     const { email, password, name } = registerSchema.parse(await readJson(c));
     const db = c.get('db');
 
-    const [existingUser] = await db.select({ id: users.id }).from(users).where(eq(users.email, email));
-    if (existingUser) {
+    if (await findUserByEmail(db, email)) {
         throw new AppError('User already exists', 400);
     }
 
@@ -64,7 +74,7 @@ router.post('/login', async (c) => {
     const { email, password } = loginSchema.parse(await readJson(c));
     const db = c.get('db');
 
-    const [user] = await db.select().from(users).where(eq(users.email, email));
+    const user = await findUserByEmail(db, email);
     if (!user || !(await verifyPassword(password, user.password))) {
         throw new AppError('Invalid credentials', 401);
     }

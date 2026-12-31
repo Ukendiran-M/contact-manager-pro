@@ -7,7 +7,7 @@ export function Toast() {
     if (toasts.length === 0) return null;
 
     return (
-        <div className="fixed bottom-8 left-1/2 -translate-x-1/2 z-50 space-y-3 min-w-[400px]">
+        <div className="fixed bottom-8 left-1/2 -translate-x-1/2 z-[10000] space-y-3 w-[calc(100vw-2rem)] max-w-md">
             {toasts.map((toast) => (
                 <div
                     key={toast.id}

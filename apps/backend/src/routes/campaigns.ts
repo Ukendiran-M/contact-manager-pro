@@ -1,7 +1,7 @@
-import { and, asc, desc, eq, not } from 'drizzle-orm';
+import { and, asc, desc, eq, getTableColumns, ne, not } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { emailCampaigns, emails, SERVICE_TYPES } from '../db/schema';
+import { companies, emailCampaigns, emails, SERVICE_TYPES } from '../db/schema';
 import { readJson } from '../lib/request';
 import { AppError } from '../middleware/errorHandler';
 import type { AppEnv } from '../types';
@@ -11,7 +11,8 @@ const router = new Hono<AppEnv>();
 const DAY_MS = 24 * 60 * 60 * 1000;
 const FINAL_STAGE = 5;
 
-// Email templates for each service and stage
+// Starting points for each service and stage. {name} becomes the company's name, and
+// the user finishes the text before sending it.
 const EMAIL_TEMPLATES = {
     WEBSITE: [
         { stage: 0, subject: 'Transform Your Online Presence', body: 'Hi {name}, we noticed your business could benefit from a professional website...' },
@@ -63,9 +64,32 @@ const createCampaignSchema = z.object({
     serviceType: z.enum(SERVICE_TYPES),
 });
 
+const updateEmailSchema = z.object({
+    subject: z.string().trim().min(1, 'Required').max(500),
+    body: z.string().max(20_000),
+});
+
+const markSentSchema = z.object({ sent: z.boolean().optional() });
+
+const fillTemplate = (serviceType: ServiceType, stage: number, companyName: string) => {
+    const { subject, body } = EMAIL_TEMPLATES[serviceType][stage];
+    return { stage, subject, body: body.replaceAll('{name}', () => `${companyName} team`) };
+};
+
+const selectWithCompany = (db: AppEnv['Variables']['db']) =>
+    db
+        .select({
+            ...getTableColumns(emailCampaigns),
+            companyName: companies.name,
+            companyEmail: companies.primaryEmail,
+        })
+        .from(emailCampaigns)
+        .innerJoin(companies, eq(companies.id, emailCampaigns.companyId))
+        .$dynamic();
+
 const findCampaign = async (db: AppEnv['Variables']['db'], id: string) => {
     const [[campaign], campaignEmails] = await db.batch([
-        db.select().from(emailCampaigns).where(eq(emailCampaigns.id, id)),
+        selectWithCompany(db).where(eq(emailCampaigns.id, id)),
         db.select().from(emails).where(eq(emails.campaignId, id)).orderBy(asc(emails.stage)),
     ]);
     if (!campaign) {
@@ -78,9 +102,7 @@ const findCampaign = async (db: AppEnv['Variables']['db'], id: string) => {
 router.get('/', async (c) => {
     const { companyId, serviceType, isActive } = c.req.query();
 
-    const campaigns = await c.get('db')
-        .select()
-        .from(emailCampaigns)
+    const campaigns = await selectWithCompany(c.get('db'))
         .where(and(
             companyId ? eq(emailCampaigns.companyId, companyId) : undefined,
             serviceType ? eq(emailCampaigns.serviceType, serviceType as ServiceType) : undefined,
@@ -102,16 +124,26 @@ router.post('/', async (c) => {
     const { companyId, serviceType } = createCampaignSchema.parse(await readJson(c));
     const db = c.get('db');
 
+    const [[company], [existing]] = await db.batch([
+        db.select({ name: companies.name }).from(companies).where(eq(companies.id, companyId)),
+        db.select({ id: emailCampaigns.id })
+            .from(emailCampaigns)
+            .where(and(eq(emailCampaigns.companyId, companyId), eq(emailCampaigns.serviceType, serviceType))),
+    ]);
+    if (!company) {
+        throw new AppError('Company not found', 404);
+    }
+    if (existing) {
+        throw new AppError('This company already has a campaign for this service', 409);
+    }
+
     const id = crypto.randomUUID();
-    const { subject, body } = EMAIL_TEMPLATES[serviceType][0];
-    const [[campaign], campaignEmails] = await db.batch([
-        db.insert(emailCampaigns)
-            .values({ id, companyId, serviceType, nextScheduledAt: new Date(Date.now() + DAY_MS) })
-            .returning(),
-        db.insert(emails).values({ campaignId: id, stage: 0, subject, body }).returning(),
+    await db.batch([
+        db.insert(emailCampaigns).values({ id, companyId, serviceType, nextScheduledAt: new Date(Date.now() + DAY_MS) }),
+        db.insert(emails).values({ campaignId: id, ...fillTemplate(serviceType, 0, company.name) }),
     ]);
 
-    return c.json({ status: 'success', data: { campaign: { ...campaign, emails: campaignEmails } } }, 201);
+    return c.json({ status: 'success', data: { campaign: await findCampaign(db, id) } }, 201);
 });
 
 // Progress campaign to next stage
@@ -119,7 +151,7 @@ router.post('/:id/progress', async (c) => {
     const id = c.req.param('id');
     const db = c.get('db');
 
-    const [campaign] = await db.select().from(emailCampaigns).where(eq(emailCampaigns.id, id));
+    const [campaign] = await selectWithCompany(db).where(eq(emailCampaigns.id, id));
     if (!campaign) {
         throw new AppError('Campaign not found', 404);
     }
@@ -128,12 +160,11 @@ router.post('/:id/progress', async (c) => {
     }
 
     const nextStage = campaign.currentStage + 1;
-    const { subject, body } = EMAIL_TEMPLATES[campaign.serviceType][nextStage];
     await db.batch([
         db.update(emailCampaigns)
             .set({ currentStage: nextStage, nextScheduledAt: new Date(Date.now() + 3 * DAY_MS) })
             .where(eq(emailCampaigns.id, id)),
-        db.insert(emails).values({ campaignId: id, stage: nextStage, subject, body }),
+        db.insert(emails).values({ campaignId: id, ...fillTemplate(campaign.serviceType, nextStage, campaign.companyName) }),
     ]);
 
     return c.json({ status: 'success', data: { campaign: await findCampaign(db, id) } });
@@ -163,11 +194,29 @@ router.get('/templates/:serviceType', (c) => {
     return c.json({ status: 'success', data: { templates: EMAIL_TEMPLATES[serviceType as ServiceType] } });
 });
 
-// Mark email as sent
-router.patch('/emails/:id/sent', async (c) => {
+// Edit an email that has not been sent yet
+router.put('/emails/:id', async (c) => {
+    const { subject, body } = updateEmailSchema.parse(await readJson(c));
+
     const [email] = await c.get('db')
         .update(emails)
-        .set({ status: 'SENT', sentAt: new Date() })
+        .set({ subject, body })
+        .where(and(eq(emails.id, c.req.param('id')), ne(emails.status, 'SENT')))
+        .returning();
+    if (!email) {
+        throw new AppError('Email not found or already sent', 404);
+    }
+
+    return c.json({ status: 'success', data: { email } });
+});
+
+// Mark email as sent, or as not sent with { sent: false }
+router.patch('/emails/:id/sent', async (c) => {
+    const { sent = true } = markSentSchema.parse(await readJson(c));
+
+    const [email] = await c.get('db')
+        .update(emails)
+        .set(sent ? { status: 'SENT', sentAt: new Date() } : { status: 'SCHEDULED', sentAt: null })
         .where(eq(emails.id, c.req.param('id')))
         .returning();
     if (!email) {

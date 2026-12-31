@@ -18,31 +18,29 @@ const serviceFields = {
     hasAutomations: z.boolean().optional(),
 };
 
+const LEAD_SCORE_RULE = 'Must be a whole number from 0 to 100';
+
 const createCompanySchema = z.object({
-    name: z.string().min(2),
-    industry: z.string().min(2),
+    name: z.string().trim().min(1, 'Required'),
+    industry: z.string().trim().min(1, 'Required'),
     portfolioId: z.string(),
     primaryPhone: z.string(),
-    primaryEmail: z.string().email(),
-    notes: z.string().optional(),
+    primaryEmail: z.literal('').or(z.string().trim().email()).optional().nullable(),
+    notes: z.string().optional().nullable(),
     status: z.enum(COMPANY_STATUSES).optional(),
     ...serviceFields,
     city: z.string().optional().nullable(),
     websiteUrl: z.string().optional().nullable(),
     googleRating: z.number().optional().nullable(),
-    reviewCount: z.number().int().optional().nullable(),
+    reviewCount: z.number().int('Must be a whole number').optional().nullable(),
     websiteQuality: z.string().optional().nullable(),
     socialMediaWeak: z.boolean().optional().nullable(),
     decisionMaker: z.string().optional().nullable(),
     nextFollowUpDate: z.string().datetime().optional().nullable(),
-    leadScore: z.number().int().min(0).max(100).optional().nullable(),
+    leadScore: z.number().int(LEAD_SCORE_RULE).min(0, LEAD_SCORE_RULE).max(100, LEAD_SCORE_RULE).optional().nullable(),
 });
 
-// Imported companies can have no email or notes, and the edit page sends every field back
-const updateCompanySchema = createCompanySchema.partial().extend({
-    primaryEmail: z.string().email().or(z.literal('')).optional().nullable(),
-    notes: z.string().optional().nullable(),
-});
+const updateCompanySchema = createCompanySchema.partial();
 
 /** Splits a validated body into Company columns and ServiceStatus columns. */
 const splitCompanyData = <T extends z.infer<typeof updateCompanySchema>>(data: T) => {
