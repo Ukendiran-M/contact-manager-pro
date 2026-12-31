@@ -9,7 +9,7 @@
     "vars": {
         "JWT_EXPIRES_IN": "7d",
         // Comma-separated list of frontend origins allowed to call the API
-        "CORS_ORIGIN": "https://contact-manager-pro-nine.vercel.app,http://localhost:5173"
+        "CORS_ORIGIN": "https://www.riuzhihealthcare.com,https://contact-manager-pro-nine.vercel.app,http://localhost:5173"
     },
     "d1_databases": [
         {
