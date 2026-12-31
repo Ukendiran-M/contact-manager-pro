@@ -74,21 +74,6 @@ To replace the login secret, which logs everyone out:
 npx wrangler secret put JWT_SECRET         # a long random value
 ```
 
-## Moving the Data from Supabase
-
-This is a one-time step, run against an empty production database.
-
-```bash
-cp .env.example .env                     # then fill in SUPABASE_DB_URL
-npm run db:export-supabase               # read-only; prints the row counts
-npx wrangler d1 execute DB --remote --file .data/supabase-export.sql
-```
-
-Delete `.data/` and `.env` afterwards: they hold customer data, password hashes
-and the database password. Users keep their passwords; the old bcrypt hashes are
-replaced the first time each user logs in. Everyone has to log in again unless
-`JWT_SECRET` is set to the value the old backend used.
-
 ## Configuration
 
 | Name | Where | Purpose |

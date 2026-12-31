@@ -10,7 +10,6 @@
         "db:generate": "drizzle-kit generate",
         "db:migrate:local": "wrangler d1 migrations apply DB --local",
         "db:migrate:remote": "wrangler d1 migrations apply DB --remote",
-        "db:export-supabase": "node --env-file=.env scripts/export-supabase.mjs",
         "login:add": "node scripts/manage-logins.mjs add",
         "login:reset": "node scripts/manage-logins.mjs reset"
     },
@@ -23,7 +22,6 @@
     "devDependencies": {
         "@cloudflare/workers-types": "^5.20261229.1",
         "drizzle-kit": "^0.31.0",
-        "pg": "^8.23.1",
         "typescript": "^5.3.3",
         "wrangler": "^4.177.0"
     }
